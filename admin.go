@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"sort"
@@ -17,7 +18,14 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const duracionTokenAdmin = 24 * time.Hour
+const (
+	duracionTokenAdmin     = 24 * time.Hour
+	tasaComisionTerminalMP = 0.0406 // 3.5% + 16% IVA Mercado Pago Point Smart
+)
+
+func redondearCentavos(v float64) float64 {
+	return math.Round(v*100) / 100
+}
 
 type AdminLoginRequest struct {
 	Usuario  string `json:"usuario" binding:"required"`
@@ -54,38 +62,48 @@ type TopProductoReporte struct {
 }
 
 type OrdenHistorico struct {
-	ID            int     `json:"id"`
-	Tipo          string  `json:"tipo"`
-	NumeroMesa    int     `json:"numero_mesa"`
-	ClienteNombre string  `json:"cliente_nombre"`
-	Estado        string  `json:"estado"`
-	MetodoPago    string  `json:"metodo_pago"`
-	Total         float64 `json:"total"`
-	Comision      float64 `json:"comision"`
-	Propina       float64 `json:"propina"`
-	Fecha         string  `json:"fecha"`
-	CantidadItems int     `json:"cantidad_items"`
+	ID                int     `json:"id"`
+	Tipo              string  `json:"tipo"`
+	NumeroMesa        int     `json:"numero_mesa"`
+	ClienteNombre     string  `json:"cliente_nombre"`
+	Estado            string  `json:"estado"`
+	MetodoPago        string  `json:"metodo_pago"`
+	Total             float64 `json:"total"`
+	Comision          float64 `json:"comision"`
+	Propina           float64 `json:"propina"`
+	SubtotalMenu      float64 `json:"subtotal_menu"`
+	DescuentoEfectivo float64 `json:"descuento_efectivo"`
+	ComisionTerminal  float64 `json:"comision_terminal"`
+	IngresoNeto       float64 `json:"ingreso_neto"`
+	Fecha             string  `json:"fecha"`
+	CantidadItems     int     `json:"cantidad_items"`
 }
 
 type ReporteVentasResponse struct {
-	Periodo            string               `json:"periodo"`
-	Etiqueta           string               `json:"etiqueta"`
-	Desde              string               `json:"desde"`
-	Hasta              string               `json:"hasta"`
-	TotalVendido       float64              `json:"total_vendido"`
-	TotalConsumoBase   float64              `json:"total_consumo_base"`
-	TotalPropinas      float64              `json:"total_propinas"`
-	TotalAjusteTarjeta float64              `json:"total_ajuste_tarjeta"`
-	OrdenesPagadas     int                  `json:"ordenes_pagadas"`
-	OrdenesCanceladas  int                  `json:"ordenes_canceladas"`
-	OrdenesPrueba      int                  `json:"ordenes_prueba"`
-	TicketPromedio     float64              `json:"ticket_promedio"`
-	Efectivo           ResumenMetodoPago    `json:"efectivo"`
-	Tarjeta            ResumenMetodoPago    `json:"tarjeta"`
-	Comedor            ResumenMetodoPago    `json:"comedor"`
-	ParaLlevar         ResumenMetodoPago    `json:"para_llevar"`
-	TopProductos       []TopProductoReporte `json:"top_productos"`
-	Ordenes            []OrdenHistorico     `json:"ordenes"`
+	Periodo                string               `json:"periodo"`
+	Etiqueta               string               `json:"etiqueta"`
+	Desde                  string               `json:"desde"`
+	Hasta                  string               `json:"hasta"`
+	TotalVendido           float64              `json:"total_vendido"`
+	TotalConsumoBase       float64              `json:"total_consumo_base"`
+	TotalPropinas          float64              `json:"total_propinas"`
+	TotalAjusteTarjeta     float64              `json:"total_ajuste_tarjeta"`
+	TotalMenuBruto         float64              `json:"total_menu_bruto"`
+	TotalDescuentoEfectivo float64              `json:"total_descuento_efectivo"`
+	TotalComisionTerminal  float64              `json:"total_comision_terminal"`
+	TarjetaNeto            float64              `json:"tarjeta_neto"`
+	IngresoNetoTotal       float64              `json:"ingreso_neto_total"`
+	IngresoNetoNegocio     float64              `json:"ingreso_neto_negocio"`
+	OrdenesPagadas         int                  `json:"ordenes_pagadas"`
+	OrdenesCanceladas      int                  `json:"ordenes_canceladas"`
+	OrdenesPrueba          int                  `json:"ordenes_prueba"`
+	TicketPromedio         float64              `json:"ticket_promedio"`
+	Efectivo               ResumenMetodoPago    `json:"efectivo"`
+	Tarjeta                ResumenMetodoPago    `json:"tarjeta"`
+	Comedor                ResumenMetodoPago    `json:"comedor"`
+	ParaLlevar             ResumenMetodoPago    `json:"para_llevar"`
+	TopProductos           []TopProductoReporte `json:"top_productos"`
+	Ordenes                []OrdenHistorico     `json:"ordenes"`
 }
 
 func credencialesAdmin() (string, string) {
@@ -284,6 +302,70 @@ func formatearFechaDesdeDB(rawFecha string, dbOffsetMin int, loc *time.Location)
 	return t.In(loc).Format("02/01/2006 15:04")
 }
 
+func acumularOrdenEnReporte(rep *ReporteVentasResponse, ord *OrdenHistorico) {
+	if ord.Estado == "Pagada" {
+		subtotalMenu := ord.SubtotalMenu
+		if subtotalMenu <= 0 {
+			subtotalMenu = math.Max(0, ord.Total-ord.Propina-ord.Comision)
+		}
+		ord.SubtotalMenu = redondearCentavos(subtotalMenu)
+
+		rep.OrdenesPagadas++
+		rep.TotalVendido = redondearCentavos(rep.TotalVendido + ord.Total)
+		rep.TotalMenuBruto = redondearCentavos(rep.TotalMenuBruto + ord.SubtotalMenu)
+		rep.TotalPropinas = redondearCentavos(rep.TotalPropinas + ord.Propina)
+		rep.TotalAjusteTarjeta = redondearCentavos(rep.TotalAjusteTarjeta + ord.Comision)
+
+		if strings.EqualFold(ord.MetodoPago, "Tarjeta") {
+			ord.DescuentoEfectivo = 0
+			ord.ComisionTerminal = redondearCentavos(ord.Total * tasaComisionTerminalMP)
+			ord.IngresoNeto = redondearCentavos(ord.Total - ord.ComisionTerminal)
+
+			rep.Tarjeta.Cantidad++
+			rep.Tarjeta.Total = redondearCentavos(rep.Tarjeta.Total + ord.Total)
+			rep.TotalComisionTerminal = redondearCentavos(rep.TotalComisionTerminal + ord.ComisionTerminal)
+			rep.TarjetaNeto = redondearCentavos(rep.TarjetaNeto + ord.IngresoNeto)
+		} else {
+			desc := 0.0
+			if ord.SubtotalMenu > ord.Total {
+				desc = redondearCentavos(ord.SubtotalMenu - ord.Total)
+			}
+			ord.DescuentoEfectivo = desc
+			ord.ComisionTerminal = 0
+			ord.IngresoNeto = redondearCentavos(ord.Total)
+
+			rep.Efectivo.Cantidad++
+			rep.Efectivo.Total = redondearCentavos(rep.Efectivo.Total + ord.Total)
+			rep.TotalDescuentoEfectivo = redondearCentavos(rep.TotalDescuentoEfectivo + desc)
+		}
+
+		if strings.EqualFold(ord.Tipo, "Para Llevar") {
+			rep.ParaLlevar.Cantidad++
+			rep.ParaLlevar.Total = redondearCentavos(rep.ParaLlevar.Total + ord.Total)
+		} else {
+			rep.Comedor.Cantidad++
+			rep.Comedor.Total = redondearCentavos(rep.Comedor.Total + ord.Total)
+		}
+	} else if ord.Estado == "Cancelada" {
+		rep.OrdenesCanceladas++
+	}
+}
+
+func finalizarCalculosReporte(rep *ReporteVentasResponse) {
+	rep.IngresoNetoTotal = redondearCentavos(rep.Efectivo.Total + rep.TarjetaNeto)
+	rep.IngresoNetoNegocio = redondearCentavos(rep.IngresoNetoTotal - rep.TotalPropinas)
+	if rep.IngresoNetoNegocio < 0 {
+		rep.IngresoNetoNegocio = 0
+	}
+	rep.TotalConsumoBase = redondearCentavos(rep.TotalVendido - rep.TotalPropinas - rep.TotalAjusteTarjeta)
+	if rep.TotalConsumoBase < 0 {
+		rep.TotalConsumoBase = 0
+	}
+	if rep.OrdenesPagadas > 0 {
+		rep.TicketPromedio = redondearCentavos(rep.TotalVendido / float64(rep.OrdenesPagadas))
+	}
+}
+
 func adminGetReporte(c *gin.Context) {
 	loc := zonaMexico()
 	periodo := strings.ToLower(strings.TrimSpace(c.DefaultQuery("periodo", "dia")))
@@ -323,7 +405,8 @@ func adminGetReporte(c *gin.Context) {
 		       COALESCE(o.cliente_nombre, ''), o.estado, COALESCE(o.metodo_pago, ''),
 		       o.total, COALESCE(o.comision, 0), COALESCE(o.propina, 0),
 		       DATE_FORMAT(o.fecha_creacion, '%Y-%m-%d %H:%i:%s'),
-		       COALESCE(SUM(od.cantidad), 0)
+		       COALESCE(SUM(od.cantidad), 0),
+		       COALESCE(SUM(od.subtotal), 0)
 		FROM ordenes o
 		LEFT JOIN mesas m ON o.mesa_id = m.id
 		LEFT JOIN orden_detalles od ON o.id = od.orden_id
@@ -347,49 +430,20 @@ func adminGetReporte(c *gin.Context) {
 			&ord.ID, &ord.Tipo, &ord.NumeroMesa,
 			&ord.ClienteNombre, &ord.Estado, &ord.MetodoPago,
 			&ord.Total, &ord.Comision, &ord.Propina,
-			&fechaRaw, &ord.CantidadItems,
+			&fechaRaw, &ord.CantidadItems, &ord.SubtotalMenu,
 		); err != nil {
 			continue
 		}
 		ord.Fecha = formatearFechaDesdeDB(fechaRaw, dbOffsetMin, loc)
 
-		if ord.Estado == "Pagada" {
-			rep.OrdenesPagadas++
-			rep.TotalVendido += ord.Total
-			rep.TotalPropinas += ord.Propina
-			rep.TotalAjusteTarjeta += ord.Comision
-
-			if strings.EqualFold(ord.MetodoPago, "Tarjeta") {
-				rep.Tarjeta.Cantidad++
-				rep.Tarjeta.Total += ord.Total
-			} else {
-				rep.Efectivo.Cantidad++
-				rep.Efectivo.Total += ord.Total
-			}
-
-			if strings.EqualFold(ord.Tipo, "Para Llevar") {
-				rep.ParaLlevar.Cantidad++
-				rep.ParaLlevar.Total += ord.Total
-			} else {
-				rep.Comedor.Cantidad++
-				rep.Comedor.Total += ord.Total
-			}
-		} else if ord.Estado == "Cancelada" {
-			rep.OrdenesCanceladas++
-		}
+		acumularOrdenEnReporte(&rep, &ord)
 
 		if len(rep.Ordenes) < 200 {
 			rep.Ordenes = append(rep.Ordenes, ord)
 		}
 	}
 
-	rep.TotalConsumoBase = rep.TotalVendido - rep.TotalPropinas - rep.TotalAjusteTarjeta
-	if rep.TotalConsumoBase < 0 {
-		rep.TotalConsumoBase = 0
-	}
-	if rep.OrdenesPagadas > 0 {
-		rep.TicketPromedio = rep.TotalVendido / float64(rep.OrdenesPagadas)
-	}
+	finalizarCalculosReporte(&rep)
 
 	queryTop := `
 		SELECT p.id, p.nombre, COALESCE(p.categoria, ''),

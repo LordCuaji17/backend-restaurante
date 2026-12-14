@@ -38,6 +38,7 @@ Este archivo proporciona el contexto completo del ecosistema **Mariscos El Rinco
 - `java/.../RetrofitClient.kt`: `BASE_URL` en Render y `readTimeout(120, TimeUnit.SECONDS)` para esperar el cobro en terminal Point Smart.
 - `java/.../Models.kt` & `ApiService.kt` & `ApiHelper.kt`: DTOs, endpoints Retrofit y manejo centralizado de errores (`onError` + `onOk`).
 - `java/.../CategoriaOrden.kt`: Prioridad y ordenamiento por categorías sincronizado con `ticket.go`.
+- `java/.../PrecioHelper.kt`: Calculadora de precio base deseado a precio de menú en múltiplos de $5 (cubre `-4%` efectivo y `4.06%` Point Smart), usada en `AdminActivity` y `ProductosActivity`.
 - `java/.../MainActivity.kt` & `res/layout/activity_main.xml`: Cuadrícula 2×2 de mesas + lista de pedidos Para Llevar.
 - `java/.../MesaActivity.kt` & `res/layout/activity_mesa.xml` & `ItemsAdapter.kt`: Detalle de cuenta agrupado por categoría, stepper `-`/`+`, botón **Cancelar pedido** y modal de cobro (`dialog_cobro.xml`).
 - `java/.../ProductosActivity.kt` & `ProductosAdapter.kt` & `res/layout/activity_productos.xml` & `item_producto_grid.xml`: Catálogo POS con selección múltiple local y envío en lote (`agregar-lote`), buscador y platillo fuera de menú (`dialog_producto_personalizado.xml`).

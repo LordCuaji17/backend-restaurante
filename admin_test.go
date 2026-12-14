@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -189,4 +190,58 @@ func TestAdminReiniciarHistorialAuth(t *testing.T) {
 	if wMalaPass.Code != http.StatusUnauthorized {
 		t.Fatalf("se esperaba 401 con contraseña incorrecta, fue %d: %s", wMalaPass.Code, wMalaPass.Body.String())
 	}
+}
+
+func assertCerca(t *testing.T, campo string, got, want float64) {
+	t.Helper()
+	if math.Abs(got-want) > 0.005 {
+		t.Fatalf("%s: esperado %.2f, obtuvo %.2f", campo, want, got)
+	}
+}
+
+func TestCalculoFinancieroReporte(t *testing.T) {
+	// Escenario 1: Efectivo $210 menú -> $201 cobrados (desc $9), Tarjeta $210 menú -> $210 cobrados ($0 propina) + 1 cancelada
+	rep1 := ReporteVentasResponse{}
+	oEfec := OrdenHistorico{ID: 1, Tipo: "Comedor", Estado: "Pagada", MetodoPago: "Efectivo", SubtotalMenu: 210, Total: 201}
+	oTarj := OrdenHistorico{ID: 2, Tipo: "Para Llevar", Estado: "Pagada", MetodoPago: "Tarjeta", SubtotalMenu: 210, Total: 210}
+	oCanc := OrdenHistorico{ID: 3, Tipo: "Comedor", Estado: "Cancelada", SubtotalMenu: 150, Total: 150}
+
+	acumularOrdenEnReporte(&rep1, &oEfec)
+	acumularOrdenEnReporte(&rep1, &oTarj)
+	acumularOrdenEnReporte(&rep1, &oCanc)
+	finalizarCalculosReporte(&rep1)
+
+	if rep1.OrdenesPagadas != 2 || rep1.OrdenesCanceladas != 1 {
+		t.Fatalf("conteo de órdenes incorrecto: pagadas=%d canceladas=%d", rep1.OrdenesPagadas, rep1.OrdenesCanceladas)
+	}
+	assertCerca(t, "oEfec.DescuentoEfectivo", oEfec.DescuentoEfectivo, 9.00)
+	assertCerca(t, "oEfec.IngresoNeto", oEfec.IngresoNeto, 201.00)
+	assertCerca(t, "oTarj.ComisionTerminal", oTarj.ComisionTerminal, 8.53)
+	assertCerca(t, "oTarj.IngresoNeto", oTarj.IngresoNeto, 201.47)
+
+	assertCerca(t, "rep1.TotalMenuBruto", rep1.TotalMenuBruto, 420.00)
+	assertCerca(t, "rep1.TotalDescuentoEfectivo", rep1.TotalDescuentoEfectivo, 9.00)
+	assertCerca(t, "rep1.TotalVendido", rep1.TotalVendido, 411.00)
+	assertCerca(t, "rep1.Efectivo.Total", rep1.Efectivo.Total, 201.00)
+	assertCerca(t, "rep1.Tarjeta.Total", rep1.Tarjeta.Total, 210.00)
+	assertCerca(t, "rep1.TotalComisionTerminal", rep1.TotalComisionTerminal, 8.53)
+	assertCerca(t, "rep1.TarjetaNeto", rep1.TarjetaNeto, 201.47)
+	assertCerca(t, "rep1.IngresoNetoTotal", rep1.IngresoNetoTotal, 402.47)
+	assertCerca(t, "rep1.IngresoNetoNegocio", rep1.IngresoNetoNegocio, 402.47)
+
+	// Escenario 2: Con propina de $20 en tarjeta ($230 cobrados en terminal) + misma orden en efectivo
+	rep2 := ReporteVentasResponse{}
+	oEfec2 := OrdenHistorico{ID: 4, Tipo: "Comedor", Estado: "Pagada", MetodoPago: "Efectivo", SubtotalMenu: 210, Total: 201}
+	oTarj2 := OrdenHistorico{ID: 5, Tipo: "Comedor", Estado: "Pagada", MetodoPago: "Tarjeta", SubtotalMenu: 210, Total: 230, Propina: 20}
+
+	acumularOrdenEnReporte(&rep2, &oEfec2)
+	acumularOrdenEnReporte(&rep2, &oTarj2)
+	finalizarCalculosReporte(&rep2)
+
+	assertCerca(t, "rep2.TotalVendido", rep2.TotalVendido, 431.00)
+	assertCerca(t, "rep2.TotalComisionTerminal", rep2.TotalComisionTerminal, 9.34)
+	assertCerca(t, "rep2.TarjetaNeto", rep2.TarjetaNeto, 220.66)
+	assertCerca(t, "rep2.IngresoNetoTotal", rep2.IngresoNetoTotal, 421.66)
+	assertCerca(t, "rep2.TotalPropinas", rep2.TotalPropinas, 20.00)
+	assertCerca(t, "rep2.IngresoNetoNegocio", rep2.IngresoNetoNegocio, 401.66)
 }
