@@ -26,7 +26,7 @@ ADMIN_PASS=<CONTRASEÑA_ADMIN>
 3. Si el pago falla, se cancela, expira o se agota el tiempo, la orden **sigue abierta**, no se imprime ticket y responde `409` con el motivo. Al agotarse el tiempo el cobro se cancela para no bloquear la terminal.
 4. Si la terminal tiene otro cobro pendiente, responde `409` pidiendo cancelarlo en la pantalla de la terminal.
 
-El pago en efectivo no cambia: se registra e imprime de inmediato.
+El pago en efectivo aplica automáticamente **4% de descuento** sobre el total de la cuenta, redondeado hacia abajo al peso entero (`floor(subtotal * 0.96)`), mientras que con tarjeta se cobra el precio exacto del menú (sin recargos extra).
 
 ## 📋 Actualizaciones de órdenes y tickets
 - **Cancelar pedido (`POST /api/ordenes/:id/cancelar`):** Marca una orden abierta (de mesa o para llevar) con estado `Cancelada` conservando el historial y libera la mesa automáticamente si no tiene otras cuentas abiertas. Al arrancar, `asegurarEsquema` agrega `'Cancelada'` a `ordenes.estado` en bases existentes.

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -191,6 +190,8 @@ func asegurarEsquema(db *sql.DB) {
 			log.Printf("Aviso: no se pudo agregar ordenes.es_prueba: %v", err)
 		}
 	}
+
+	aplicarMigracionMenuEditorial2026(db)
 }
 
 // verificarOrdenAbierta valida dentro de una transacción que la orden exista y siga modificable.
@@ -837,38 +838,15 @@ func pagarOrden(c *gin.Context) {
 		return
 	}
 
-	// Si es Tarjeta, calculamos el precio de cada artículo con comisión integrada (redondeo al entero superior)
-	var comision float64 = 0.0
-	totalFinal := subtotal
-	if req.MetodoPago == "Tarjeta" {
-		rows, err := db.Query("SELECT cantidad, precio_unitario FROM orden_detalles WHERE orden_id = ?", ordenID)
-		if err == nil {
-			var sumaTarjeta float64 = 0.0
-			for rows.Next() {
-				var cant int
-				var pUnit float64
-				if rows.Scan(&cant, &pUnit) == nil {
-					pTarj := math.Ceil(pUnit / 0.9594)
-					sumaTarjeta += pTarj * float64(cant)
-				}
-			}
-			rows.Close()
-			if sumaTarjeta > 0 {
-				totalFinal = sumaTarjeta
-			} else {
-				totalFinal = math.Ceil(subtotal / 0.9594)
-			}
-		} else {
-			totalFinal = math.Ceil(subtotal / 0.9594)
-		}
-		comision = totalFinal - subtotal
-	}
-
+	// Nuevo modelo de precios:
+	// - Tarjeta: cobra el precio exacto del menú más propina opcional.
+	// - Efectivo: aplica 4% de descuento redondeado hacia abajo al peso entero.
+	comision := 0.0
 	propina := req.Propina
-	if propina < 0 {
+	if propina < 0 || !strings.EqualFold(req.MetodoPago, "Tarjeta") {
 		propina = 0
 	}
-	totalFinal += propina
+	totalFinal, descuento := calcularTotalCobro(subtotal, req.MetodoPago, propina)
 
 	// Con tarjeta real: primero se cobra en la terminal y se espera la aprobación.
 	// En órdenes de prueba se omite el cobro real en Point Smart.
@@ -915,6 +893,7 @@ func pagarOrden(c *gin.Context) {
 		"mensaje":      "Cuenta cobrada y mesa liberada",
 		"metodo_pago":  req.MetodoPago,
 		"subtotal":     subtotal,
+		"descuento":    descuento,
 		"comision":     comision,
 		"propina":      propina,
 		"total":        totalFinal,
@@ -1082,27 +1061,30 @@ func procesarImpresion(ordenID string, metodoPago string, total float64, propina
 
 	var lineas []LineaTicket
 	var totalCalculado float64 = 0.0
-	esTarjeta := metodoPago == "Tarjeta"
 	for rows.Next() {
 		var l LineaTicket
 		var precioUnit float64
 		if rows.Scan(&l.Nombre, &l.Categoria, &precioUnit, &l.Cantidad) == nil {
-			if esTarjeta {
-				precioTarj := math.Ceil(precioUnit / 0.9594)
-				l.Subtotal = precioTarj * float64(l.Cantidad)
-			} else {
-				l.Subtotal = precioUnit * float64(l.Cantidad)
-			}
+			l.Subtotal = precioUnit * float64(l.Cantidad)
 			totalCalculado += l.Subtotal
 			lineas = append(lineas, l)
 		}
 	}
 
-	if total <= 0 {
-		total = totalCalculado + propina
+	descuento := 0.0
+	if strings.EqualFold(metodoPago, "Tarjeta") {
+		if total <= 0 {
+			total = totalCalculado + propina
+		}
+	} else {
+		if total <= 0 {
+			total, descuento = calcularTotalCobro(totalCalculado, metodoPago, 0)
+		} else if totalCalculado > total {
+			descuento = totalCalculado - total
+		}
 	}
 
-	ticketText := formatearTicket(ordenID, mesa, tipoStr, cli, lineas, metodoPago, total, propina, time.Now())
+	ticketText := formatearTicket(ordenID, mesa, tipoStr, cli, lineas, metodoPago, total, propina, descuento, time.Now())
 
 	accessToken := os.Getenv("MP_ACCESS_TOKEN")
 	deviceID := os.Getenv("MP_TERMINAL_ID")

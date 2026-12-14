@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -136,13 +137,33 @@ func partirTexto(s string, n int) []string {
 	return lineas
 }
 
+// calcularTotalCobro calcula el total final y descuento en efectivo (4% redondeado hacia abajo).
+// En tarjeta se cobra el precio exacto del menú más la propina opcional.
+func calcularTotalCobro(subtotal float64, metodoPago string, propina float64) (totalFinal, descuentoEfectivo float64) {
+	if subtotal < 0 {
+		subtotal = 0
+	}
+	if propina < 0 {
+		propina = 0
+	}
+	if strings.EqualFold(metodoPago, "Tarjeta") {
+		return subtotal + propina, 0
+	}
+	totalEfectivo := math.Floor(subtotal*0.96 + 1e-9)
+	descuento := subtotal - totalEfectivo
+	if descuento < 0 {
+		descuento = 0
+	}
+	return totalEfectivo, descuento
+}
+
 // formatearTicket arma el texto con las etiquetas de Mercado Pago Point.
 // Cada renglón mide exactamente anchoTicket caracteres para que las columnas queden alineadas:
 //
 //	CANT PRODUCTO            IMPORTE
-//	  2  Piña Rellena de     $386.00
+//	  2  Piña Rellena de     $470.00
 //	     Mariscos
-func formatearTicket(ordenID string, mesa int, tipo string, clienteNombre string, lineas []LineaTicket, metodoPago string, total float64, propina float64, fecha time.Time) string {
+func formatearTicket(ordenID string, mesa int, tipo string, clienteNombre string, lineas []LineaTicket, metodoPago string, total float64, propina float64, descuento float64, fecha time.Time) string {
 	const (
 		colCant   = 5 // "  2 "
 		colPrecio = 9 // "$1370.00" + margen
@@ -185,7 +206,12 @@ func formatearTicket(ordenID string, mesa int, tipo string, clienteNombre string
 	}
 
 	izq(sep)
-	if propina > 0 {
+	if descuento > 0 {
+		subtotalComida := total + descuento
+		izq(padDer("SUBTOTAL:", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", subtotalComida), 10))
+		izq(padDer("DESC. EFECTIVO (4%):", anchoTicket-10) + padIzq(fmt.Sprintf("-$%.2f", descuento), 10))
+		izq(sep)
+	} else if propina > 0 {
 		subtotalComida := total - propina
 		izq(padDer("SUBTOTAL:", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", subtotalComida), 10))
 		izq(padDer("PROPINA:", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", propina), 10))

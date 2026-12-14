@@ -10,40 +10,93 @@ import (
 
 var etiquetas = regexp.MustCompile(`\{/?[a-z]+\}`)
 
-func TestFormatearTicketEfectivo(t *testing.T) {
-	lineas := []LineaTicket{
-		{Nombre: "Piña Rellena de Mariscos", Categoria: "Especialidades", Cantidad: 3, Subtotal: 555},
-		{Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 3, Subtotal: 90},
+func TestCalcularTotalCobro(t *testing.T) {
+	casosEfectivo := []struct {
+		subtotal  float64
+		totalEsp  float64
+		descEsp   float64
+	}{
+		{235, 225, 10}, // 235 * 0.96 = 225.60 -> floor = 225
+		{200, 192, 8},  // 200 * 0.96 = 192.00 -> floor = 192
+		{735, 705, 30}, // 735 * 0.96 = 705.60 -> floor = 705
+		{30, 28, 2},    // 30 * 0.96 = 28.80 -> floor = 28
+		{0, 0, 0},
 	}
-	out := formatearTicket("3", 1, "Comedor", "", lineas, "Efectivo", 645, 0, time.Date(2026, 10, 24, 22, 40, 0, 0, time.UTC))
+
+	for _, c := range casosEfectivo {
+		tot, desc := calcularTotalCobro(c.subtotal, "Efectivo", 15)
+		if tot != c.totalEsp || desc != c.descEsp {
+			t.Fatalf("efectivo %.2f: esperado (%.2f, %.2f), obtenido (%.2f, %.2f)",
+				c.subtotal, c.totalEsp, c.descEsp, tot, desc)
+		}
+	}
+
+	totTarj, descTarj := calcularTotalCobro(235, "Tarjeta", 0)
+	if totTarj != 235 || descTarj != 0 {
+		t.Fatalf("tarjeta sin propina: esperado (235, 0), obtenido (%.2f, %.2f)", totTarj, descTarj)
+	}
+
+	totTarjProp, descTarjProp := calcularTotalCobro(235, "Tarjeta", 24)
+	if totTarjProp != 259 || descTarjProp != 0 {
+		t.Fatalf("tarjeta con propina: esperado (259, 0), obtenido (%.2f, %.2f)", totTarjProp, descTarjProp)
+	}
+}
+
+func TestFormatearTicketEfectivo(t *testing.T) {
+	// 3 * 235 = 705 + 3 * 35 = 105 -> Subtotal = 810 -> -4% = 777.60 -> floor = $777.00 (desc $33)
+	lineas := []LineaTicket{
+		{Nombre: "Piña Rellena de Mariscos", Categoria: "Especialidades", Cantidad: 3, Subtotal: 705},
+		{Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 3, Subtotal: 105},
+	}
+	total, desc := calcularTotalCobro(810, "Efectivo", 0)
+	out := formatearTicket("3", 1, "Comedor", "", lineas, "Efectivo", total, 0, desc, time.Date(2026, 12, 14, 16, 30, 0, 0, time.UTC))
 	vista := strings.ReplaceAll(out, "{br}", "\n")
 	vista = etiquetas.ReplaceAllString(vista, "")
 	t.Log("\n" + vista)
+
+	if !strings.Contains(vista, "SUBTOTAL:") || !strings.Contains(vista, "DESC. EFECTIVO (4%):") {
+		t.Fatalf("falta desglose de descuento en efectivo:\n%s", vista)
+	}
+	if !strings.Contains(vista, "$777.00") || !strings.Contains(vista, "-$33.00") {
+		t.Fatalf("importes de descuento/total inesperados:\n%s", vista)
+	}
+	for _, rawLine := range strings.Split(out, "{br}") {
+		if rawLine == "" {
+			continue
+		}
+		limpia := etiquetas.ReplaceAllString(rawLine, "")
+		limite := anchoTicket
+		if strings.Contains(rawLine, "{w}") {
+			limite = anchoTicket / 2
+		}
+		if n := utf8.RuneCountInString(limpia); n > limite {
+			t.Fatalf("línea excede %d caracteres (%d): %q", limite, n, limpia)
+		}
+	}
 }
 
 func TestFormatearTicketTarjeta(t *testing.T) {
-	// En tarjeta los importes unitarios ya incluyen el cálculo con tarjeta
-	// Piña normal $185 -> tarjeta Ceil(185/0.9594) = $193 -> 3 * 193 = $579
-	// Refresco normal $30 -> tarjeta Ceil(30/0.9594) = $32 -> 3 * 32 = $96
-	// Total = 579 + 96 = $675
+	// Tarjeta cobra el precio exacto del menú: 3*235 + 3*35 = $810
 	lineas := []LineaTicket{
-		{Nombre: "Piña Rellena de Mariscos", Categoria: "Especialidades", Cantidad: 3, Subtotal: 579},
-		{Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 3, Subtotal: 96},
+		{Nombre: "Piña Rellena de Mariscos", Categoria: "Especialidades", Cantidad: 3, Subtotal: 705},
+		{Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 3, Subtotal: 105},
 	}
-	out := formatearTicket("3", 1, "Comedor", "", lineas, "Tarjeta", 675, 0, time.Date(2026, 10, 24, 22, 40, 0, 0, time.UTC))
+	out := formatearTicket("3", 1, "Comedor", "", lineas, "Tarjeta", 810, 0, 0, time.Date(2026, 12, 14, 16, 30, 0, 0, time.UTC))
 	vista := strings.ReplaceAll(out, "{br}", "\n")
 	vista = etiquetas.ReplaceAllString(vista, "")
 	t.Log("\n" + vista)
+	if strings.Contains(vista, "DESC. EFECTIVO") {
+		t.Fatalf("tarjeta no debe mostrar descuento en efectivo")
+	}
 }
 
 func TestFormatearTicketTarjetaConPropina(t *testing.T) {
-	// Cuenta comida: $675, Propina: 10% de $645 (normal) = $64.50 -> $65.00
-	// Total cobrado: $740.00
+	// Cuenta comida: $810, Propina: 10% = $81.00 -> Total: $891.00
 	lineas := []LineaTicket{
-		{Nombre: "Piña Rellena de Mariscos", Categoria: "Especialidades", Cantidad: 3, Subtotal: 579},
-		{Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 3, Subtotal: 96},
+		{Nombre: "Piña Rellena de Mariscos", Categoria: "Especialidades", Cantidad: 3, Subtotal: 705},
+		{Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 3, Subtotal: 105},
 	}
-	out := formatearTicket("3", 1, "Comedor", "", lineas, "Tarjeta", 740, 65, time.Date(2026, 10, 24, 22, 40, 0, 0, time.UTC))
+	out := formatearTicket("3", 1, "Comedor", "", lineas, "Tarjeta", 891, 81, 0, time.Date(2026, 12, 14, 16, 30, 0, 0, time.UTC))
 	vista := strings.ReplaceAll(out, "{br}", "\n")
 	vista = etiquetas.ReplaceAllString(vista, "")
 	t.Log("\n" + vista)
@@ -51,10 +104,11 @@ func TestFormatearTicketTarjetaConPropina(t *testing.T) {
 
 func TestFormatearTicketParaLlevar(t *testing.T) {
 	lineas := []LineaTicket{
-		{Nombre: "Coctel de Camarón", Categoria: "Cocteles", Cantidad: 2, Subtotal: 280},
-		{Nombre: "Tostada de Ceviche", Categoria: "Especialidades", Cantidad: 3, Subtotal: 135},
+		{Nombre: "Coctel Camarón Grande", Categoria: "Cocteles", Cantidad: 2, Subtotal: 400},
+		{Nombre: "Mixiote de Mariscos", Categoria: "Especialidades", Cantidad: 1, Subtotal: 195},
 	}
-	out := formatearTicket("15", 0, "Para Llevar", "Juan Pérez", lineas, "Efectivo", 415, 0, time.Date(2026, 10, 25, 8, 55, 0, 0, time.UTC))
+	total, desc := calcularTotalCobro(595, "Efectivo", 0)
+	out := formatearTicket("15", 0, "Para Llevar", "Juan Pérez", lineas, "Efectivo", total, 0, desc, time.Date(2026, 12, 14, 16, 30, 0, 0, time.UTC))
 	vista := strings.ReplaceAll(out, "{br}", "\n")
 	vista = etiquetas.ReplaceAllString(vista, "")
 	t.Log("\n" + vista)
@@ -62,18 +116,18 @@ func TestFormatearTicketParaLlevar(t *testing.T) {
 
 func TestFormatearTicketAgrupadoPorCategoria(t *testing.T) {
 	lineas := []LineaTicket{
-		{Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 2, Subtotal: 60},
-		{Nombre: "Orden de Arroz", Categoria: "Órdenes Extra", Cantidad: 1, Subtotal: 50},
-		{Nombre: "Filete Empanizado", Categoria: "Filetes", Cantidad: 1, Subtotal: 130},
-		{Nombre: "Piña Rellena de Mariscos", Categoria: "Especialidades", Cantidad: 1, Subtotal: 185},
-		{Nombre: "Camarones Al Ajillo", Categoria: "Camarones", Cantidad: 1, Subtotal: 170},
-		{Nombre: "Filete A la Diabla", Categoria: "Filetes", Cantidad: 2, Subtotal: 280},
-		{Nombre: "Plátanos con Crema", Categoria: "Postres", Cantidad: 1, Subtotal: 50},
+		{Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 2, Subtotal: 70},
+		{Nombre: "Orden de Arroz", Categoria: "Órdenes Extra", Cantidad: 1, Subtotal: 65},
+		{Nombre: "Filete Empanizado", Categoria: "Filetes", Cantidad: 1, Subtotal: 160},
+		{Nombre: "Piña Rellena de Mariscos", Categoria: "Especialidades", Cantidad: 1, Subtotal: 235},
+		{Nombre: "Camarones Al Ajillo", Categoria: "Camarones", Cantidad: 1, Subtotal: 220},
+		{Nombre: "Filete A la Diabla", Categoria: "Filetes", Cantidad: 2, Subtotal: 350},
+		{Nombre: "Plátanos con Crema", Categoria: "Postres", Cantidad: 1, Subtotal: 55},
 		{Nombre: "Agua 500 ml", Categoria: "Bebidas", Cantidad: 1, Subtotal: 30},
 	}
 	copiaOriginal := append([]LineaTicket(nil), lineas...)
 
-	out := formatearTicket("42", 2, "Comedor", "", lineas, "Efectivo", 955, 0, time.Date(2026, 12, 14, 14, 15, 0, 0, time.UTC))
+	out := formatearTicket("42", 2, "Comedor", "", lineas, "Tarjeta", 1185, 0, 0, time.Date(2026, 12, 14, 16, 30, 0, 0, time.UTC))
 	vista := strings.ReplaceAll(out, "{br}", "\n")
 	vistaLimpia := etiquetas.ReplaceAllString(vista, "")
 	t.Log("\n" + vistaLimpia)
@@ -132,9 +186,9 @@ func TestFormatearTicketAgrupadoPorCategoria(t *testing.T) {
 func TestFormatearTicketSinCategoria(t *testing.T) {
 	lineas := []LineaTicket{
 		{Nombre: "Platillo Sin Cat", Categoria: "", Cantidad: 1, Subtotal: 100},
-		{Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 1, Subtotal: 30},
+		{Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 1, Subtotal: 35},
 	}
-	out := formatearTicket("7", 1, "Comedor", "", lineas, "Efectivo", 130, 0, time.Date(2026, 12, 14, 14, 20, 0, 0, time.UTC))
+	out := formatearTicket("7", 1, "Comedor", "", lineas, "Tarjeta", 135, 0, 0, time.Date(2026, 12, 14, 16, 30, 0, 0, time.UTC))
 	vista := etiquetas.ReplaceAllString(strings.ReplaceAll(out, "{br}", "\n"), "")
 
 	if strings.Contains(vista, "-- ") {
@@ -149,15 +203,15 @@ func TestFormatearTicketSinCategoria(t *testing.T) {
 
 func TestOrdenarItemsOrden(t *testing.T) {
 	items := []ItemOrden{
-		{ProductoID: 51, Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 2, Subtotal: 60},
-		{ProductoID: 44, Nombre: "Orden de Arroz", Categoria: "Órdenes Extra", Cantidad: 1, Subtotal: 50},
-		{ProductoID: 48, Nombre: "Plátanos con Crema", Categoria: "Postres", Cantidad: 1, Subtotal: 50},
+		{ProductoID: 51, Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 2, Subtotal: 70},
+		{ProductoID: 44, Nombre: "Orden de Arroz", Categoria: "Órdenes Extra", Cantidad: 1, Subtotal: 65},
+		{ProductoID: 48, Nombre: "Plátanos con Crema", Categoria: "Postres", Cantidad: 1, Subtotal: 55},
 		{ProductoID: 99, Nombre: "Tostada Especial", Categoria: "Tostadas", Cantidad: 1, Subtotal: 75},
 		{ProductoID: 55, Nombre: "Cerveza", Categoria: "Personalizados", Cantidad: 1, Subtotal: 45},
-		{ProductoID: 18, Nombre: "Filete Empanizado", Categoria: "Filetes", Cantidad: 1, Subtotal: 130},
-		{ProductoID: 1, Nombre: "Piña Rellena de Mariscos", Categoria: "Especialidades", Cantidad: 1, Subtotal: 185},
-		{ProductoID: 20, Nombre: "Filete A la Diabla", Categoria: "Filetes", Cantidad: 1, Subtotal: 140},
-		{ProductoID: 52, Nombre: "Refresco 600 ml", Categoria: "Bebidas", Cantidad: 1, Subtotal: 35},
+		{ProductoID: 18, Nombre: "Filete Empanizado", Categoria: "Filetes", Cantidad: 1, Subtotal: 160},
+		{ProductoID: 1, Nombre: "Piña Rellena de Mariscos", Categoria: "Especialidades", Cantidad: 1, Subtotal: 235},
+		{ProductoID: 20, Nombre: "Filete A la Diabla", Categoria: "Filetes", Cantidad: 1, Subtotal: 175},
+		{ProductoID: 52, Nombre: "Refresco 600 ml", Categoria: "Bebidas", Cantidad: 1, Subtotal: 45},
 	}
 
 	ordenarItemsOrden(items)

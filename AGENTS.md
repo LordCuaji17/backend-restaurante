@@ -74,9 +74,10 @@ Este archivo proporciona el contexto completo del ecosistema **Mariscos El Rinco
 
 ## 4. Reglas de Negocio y Preferencias de UX
 
-1. **Cobro con Tarjeta (PROFECO / Point Smart):**
-   - Precio ajustado por producto: `Math.ceil(precioUnitario / 0.9594)`.
-   - **Nunca** mostrar renglones o textos de "Comisión" en el ticket ni en el resumen de cobro al cliente.
+1. **Esquema de Precios (Menú Editorial + Descuento en Efectivo):**
+   - Los precios guardados en `productos` corresponden al precio impreso del menú (precio con **Tarjeta**, sin recargos adicionales).
+   - Al pagar en **Efectivo**, se aplica **4% de descuento sobre el total redondeado hacia abajo** (`math.Floor(subtotal * 0.96)`).
+   - **Nunca** mostrar textos de "Comisión" al cliente en el ticket ni en el resumen de cobro.
    - Con tarjeta, primero se envía el cobro a Point Smart (`POST /v1/orders`) y se consulta hasta 90 s; solo si queda `processed` se marca `Pagada`, se libera la mesa y se imprime el ticket.
 2. **Cancelación de pedidos:**
    - Tanto en mesa como para llevar, cancelar cambia `ordenes.estado` a `'Cancelada'` (conservando historial), sin cobrar ni imprimir ticket en $0, y libera la mesa si estaba ocupada por esa orden.
