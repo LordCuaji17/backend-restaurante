@@ -1,0 +1,101 @@
+# Contexto del Proyecto — Mariscos El Rinconcito (Backend + App Android)
+
+Este archivo proporciona el contexto completo del ecosistema **Mariscos El Rinconcito** para cualquier agente o sesión futura (Antigravity carga `AGENTS.md` automáticamente).
+
+---
+
+## 1. Ubicaciones de Proyectos y Herramientas
+
+| Componente | Ruta exacta / URL | Notas |
+|---|---|---|
+| **Backend Go (este repo)** | `/home/lordcuaji17/Documents/backend-restaurante` | API REST en Go + Gin (`github.com:LordCuaji17/backend-restaurante.git`). |
+| **App Android (Kotlin)** | `/home/lordcuaji17/AndroidStudioProjects/MeserosRinconcito` | App móvil de meseros (Kotlin + Retrofit + Material 3). |
+| **Android SDK** | `/home/lordcuaji17/Android/Sdk` | Incluye `platform-tools/adb` para instalar APK. |
+| **JDK de Android Studio** | `/snap/android-studio/current/jbr` | Usado por `./gradlew` si `JAVA_HOME` no está definido. |
+| **Backend en Producción** | `https://backend-restaurante-b2a3.onrender.com` | Render Web Service (Virginia, US-East). |
+| **Base de Datos Cloud** | TiDB Cloud Serverless (`db_restaurante`) | MySQL 8.0 compatible en `us-east-1` (`tls=true`). |
+| **Terminal POS** | Mercado Pago Point Smart (`NEWLAND_N950__N950NCD300083779`) | Cobros con tarjeta e impresión térmica de 58 mm. |
+
+> **Importante sobre Render / Dockerfile:** El [Dockerfile](./Dockerfile) copia el binario precompilado `./server` directamente (`COPY server .`). **Siempre** que modifiques código Go debes recompilar `server` antes de hacer `git commit` y `git push` a `origin main`:
+> ```bash
+> CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o server .
+> ```
+> Nunca guardes ni imprimas secretos reales de `.env` (`DB_DSN`, `MP_ACCESS_TOKEN`) en documentación ni commits.
+
+---
+
+## 2. Mapa de Archivos Clave
+
+### Backend Go (`/home/lordcuaji17/Documents/backend-restaurante`)
+- `main.go`: Rutas Gin, controladores de mesas/productos/órdenes, `cancelarOrden`, `agregarProductosLote`, `pagarOrden`, `cobrarEnTerminal`, `procesarImpresion`, `asegurarEsquema` (migración automática de `'Cancelada'` en `ordenes.estado`).
+- `ticket.go`: Formateo térmico 58 mm (32 columnas UTF-8) con etiquetas de Mercado Pago Point y agrupación/ordenamiento por categoría (`prioridadCategoria`, `ordenarLineasTicket`, `ordenarItemsOrden`, `formatearTicket`).
+- `ticket_test.go`: Pruebas unitarias de formato de tickets, agrupación por categoría y consolidación de lotes.
+- `schema.sql` / `init.sql` / `seed_data.sql`: Esquema SQL de `mesas`, `ordenes`, `orden_detalles`, `productos` y catálogo inicial.
+- `server`: Binario estático Linux desplegado en Render.
+
+### App Android (`/home/lordcuaji17/AndroidStudioProjects/MeserosRinconcito/app/src/main`)
+- `java/.../RetrofitClient.kt`: `BASE_URL` en Render y `readTimeout(120, TimeUnit.SECONDS)` para esperar el cobro en terminal Point Smart.
+- `java/.../Models.kt` & `ApiService.kt` & `ApiHelper.kt`: DTOs, endpoints Retrofit y manejo centralizado de errores (`onError` + `onOk`).
+- `java/.../CategoriaOrden.kt`: Prioridad y ordenamiento por categorías sincronizado con `ticket.go`.
+- `java/.../MainActivity.kt` & `res/layout/activity_main.xml`: Cuadrícula 2×2 de mesas + lista de pedidos Para Llevar.
+- `java/.../MesaActivity.kt` & `res/layout/activity_mesa.xml` & `ItemsAdapter.kt`: Detalle de cuenta agrupado por categoría, stepper `-`/`+`, botón **Cancelar pedido** y modal de cobro (`dialog_cobro.xml`).
+- `java/.../ProductosActivity.kt` & `ProductosAdapter.kt` & `res/layout/activity_productos.xml` & `item_producto_grid.xml`: Catálogo POS con selección múltiple local y envío en lote (`agregar-lote`), buscador y platillo fuera de menú (`dialog_producto_personalizado.xml`).
+
+---
+
+## 3. Endpoints de la API REST
+
+| Método | Ruta | Uso |
+|---|---|---|
+| `GET` | `/api/mesas` | Lista mesas (`id`, `numero_mesa`, `estado`). |
+| `GET` | `/api/productos` | Lista productos activos con `categoria`. |
+| `GET` | `/api/mesas/:id/orden` | Orden abierta de la mesa (excluye `Pagada` y `Cancelada`), con ítems agrupados por categoría. |
+| `GET` | `/api/ordenes/para-llevar` | Pedidos abiertos `Para Llevar` (excluye `Pagada` y `Cancelada`). |
+| `GET` | `/api/ordenes/:id` | Detalle de orden con ítems ordenados por categoría. |
+| `POST` | `/api/ordenes` | Abre orden de comedor (`mesa_id`) o para llevar (`tipo: "Para Llevar"`). |
+| `POST` | `/api/ordenes/:id/agregar` | Agrega 1 producto (o suma cantidad si ya existe). |
+| `POST` | `/api/ordenes/:id/agregar-lote` | Agrega múltiples productos en una sola transacción: `{"items": [{"producto_id": 1, "cantidad": 2}]}`. |
+| `POST` | `/api/ordenes/:id/quitar` | Descuenta o elimina un producto de la orden abierta. |
+| `POST` | `/api/ordenes/:id/agregar-personalizado` | Agrega platillo fuera de menú (opcionalmente lo guarda en `productos`). |
+| `POST` | `/api/ordenes/:id/cancelar` | Marca orden abierta como `'Cancelada'` y libera la mesa si no tiene otras cuentas abiertas. |
+| `POST` | `/api/ordenes/:id/pagar` | Cobra (`Efectivo` o `Tarjeta` con terminal Point Smart), marca `Pagada`, libera mesa e imprime ticket. |
+| `POST` | `/api/ordenes/:id/imprimir` | Reimprime ticket térmico en la terminal. |
+
+---
+
+## 4. Reglas de Negocio y Preferencias de UX
+
+1. **Cobro con Tarjeta (PROFECO / Point Smart):**
+   - Precio ajustado por producto: `Math.ceil(precioUnitario / 0.9594)`.
+   - **Nunca** mostrar renglones o textos de "Comisión" en el ticket ni en el resumen de cobro al cliente.
+   - Con tarjeta, primero se envía el cobro a Point Smart (`POST /v1/orders`) y se consulta hasta 90 s; solo si queda `processed` se marca `Pagada`, se libera la mesa y se imprime el ticket.
+2. **Cancelación de pedidos:**
+   - Tanto en mesa como para llevar, cancelar cambia `ordenes.estado` a `'Cancelada'` (conservando historial), sin cobrar ni imprimir ticket en $0, y libera la mesa si estaba ocupada por esa orden.
+3. **Orden de categorías (en app y en ticket térmico):**
+   - `Especialidades` -> `Camarones` -> `Filetes` -> `Mojarras` -> `Caldos` -> `Cocteles` -> `Empanadas` -> `Quesadillas` -> otras -> `Personalizados` -> `Postres` -> **`Órdenes Extra`** -> **`Bebidas`**.
+   - El ticket térmico imprime los platillos agrupados y ordenados con ese mismo orden dentro de 32 columnas UTF-8, pero sin renglones de título `-- CATEGORÍA --` (mantiene el formato limpio); la app Android sí muestra encabezados visuales por categoría en pantalla.
+4. **Estilo UI de la App Android:**
+   - Interfaz limpia, directa y sin emojis innecesarios (usar íconos vectoriales XML o texto claro).
+   - Botones de regreso (`Volver`) grandes y de alto contraste sobre encabezados de color.
+   - Captura rápida de múltiples platillos sin llamadas de red por cada toque.
+
+---
+
+## 5. Comandos de Verificación y Despliegue
+
+```bash
+# 1. Probar y validar Backend Go
+cd /home/lordcuaji17/Documents/backend-restaurante
+go test -count=1 -v ./...
+go vet ./...
+
+# 2. Recompilar binario estático para Render (obligatorio tras editar Go)
+CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o server .
+
+# 3. Probar y compilar App Android (APK debug)
+cd /home/lordcuaji17/AndroidStudioProjects/MeserosRinconcito
+./gradlew testDebugUnitTest assembleDebug
+
+# 4. Instalar APK en dispositivo conectado por ADB
+/home/lordcuaji17/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk
+```

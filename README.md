@@ -29,6 +29,12 @@ El pago en efectivo no cambia: se registra e imprime de inmediato.
 ## 📋 Actualizaciones de órdenes y tickets
 - **Cancelar pedido (`POST /api/ordenes/:id/cancelar`):** Marca una orden abierta (de mesa o para llevar) con estado `Cancelada` conservando el historial y libera la mesa automáticamente si no tiene otras cuentas abiertas. Al arrancar, `asegurarEsquema` agrega `'Cancelada'` a `ordenes.estado` en bases existentes.
 - **Agregar varios platillos en lote (`POST /api/ordenes/:id/agregar-lote`):** Recibe `{"items": [{"producto_id": 1, "cantidad": 2}, ...]}` y los registra en una sola transacción devolviendo la orden actualizada.
-- **Agrupación por categoría en orden y ticket:** `ItemOrden` incluye el campo `categoria` y tanto la lista de la orden (`GET /api/ordenes/:id`, `GET /api/mesas/:id/orden`) como el ticket impreso agrupan los productos por especialidad/categoría (ej. `-- ESPECIALIDADES --`, `-- FILETES --`) dejando **Órdenes Extra** y **Bebidas** al final.
+- **Agrupación por categoría en orden y ticket:** `ItemOrden` incluye el campo `categoria` y tanto la lista de la orden (`GET /api/ordenes/:id`, `GET /api/mesas/:id/orden`) como el ticket impreso agrupan/ordenan los productos por especialidad/categoría dejando **Órdenes Extra** y **Bebidas** al final (en el ticket impreso sin títulos intermedios para mantener el diseño limpio).
+
+## 📍 Ubicaciones locales y contexto completo
+- **Backend Go:** `/home/lordcuaji17/Documents/backend-restaurante`
+- **App Android (`MeserosRinconcito`):** `/home/lordcuaji17/AndroidStudioProjects/MeserosRinconcito`
+- **APK debug generado:** `/home/lordcuaji17/AndroidStudioProjects/MeserosRinconcito/app/build/outputs/apk/debug/app-debug.apk`
+- **Contexto completo para agentes (`Antigravity`):** Ver [AGENTS.md](./AGENTS.md).
 
 > La app Android usa un timeout de lectura de 120 s para esperar el cobro. Tras cambiar `main.go` hay que recompilar el binario `server` (`CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o server .`) porque el Dockerfile lo copia directamente.

@@ -85,32 +85,32 @@ func TestFormatearTicketAgrupadoPorCategoria(t *testing.T) {
 		}
 	}
 
-	encabezadosEsperados := []string{
-		"-- ESPECIALIDADES --",
-		"-- CAMARONES --",
-		"-- FILETES --",
-		"-- POSTRES --",
-		"-- ÓRDENES EXTRA --",
-		"-- BEBIDAS --",
+	ordenEsperado := []string{
+		"Piña Rellena",
+		"Camarones Al",
+		"Filete Empanizado",
+		"Filete A la Diabla",
+		"Plátanos con Crema",
+		"Orden de Arroz",
+		"Refresco 355 ml",
+		"Agua 500 ml",
 	}
 	posAnterior := -1
-	for _, enc := range encabezadosEsperados {
-		if c := strings.Count(vistaLimpia, enc); c != 1 {
-			t.Fatalf("se esperaba que %q apareciera 1 vez, apareció %d", enc, c)
+	for _, nombre := range ordenEsperado {
+		pos := strings.Index(vistaLimpia, nombre)
+		if pos < 0 {
+			t.Fatalf("falta el platillo %q en el ticket", nombre)
 		}
-		pos := strings.Index(vistaLimpia, enc)
 		if pos <= posAnterior {
-			t.Fatalf("orden incorrecto para %q (pos=%d, anterior=%d)", enc, pos, posAnterior)
+			t.Fatalf("orden incorrecto para %q (pos=%d, anterior=%d)", nombre, pos, posAnterior)
 		}
 		posAnterior = pos
 	}
 
-	// Orden interno preservado dentro de Filetes y Bebidas
-	if strings.Index(vistaLimpia, "Filete Empanizado") > strings.Index(vistaLimpia, "Filete A la Diabla") {
-		t.Fatalf("no se preservó el orden interno en Filetes")
-	}
-	if strings.Index(vistaLimpia, "Refresco 355 ml") > strings.Index(vistaLimpia, "Agua 500 ml") {
-		t.Fatalf("no se preservó el orden interno en Bebidas")
+	for _, enc := range []string{"-- ESPECIALIDADES --", "-- CAMARONES --", "-- FILETES --", "-- POSTRES --", "-- ÓRDENES EXTRA --", "-- BEBIDAS --"} {
+		if strings.Contains(vistaLimpia, enc) {
+			t.Fatalf("no debe imprimir título de categoría %q en el ticket", enc)
+		}
 	}
 
 	// Validar ancho máximo de columnas (32 normales, 16 con {w})
@@ -137,11 +137,13 @@ func TestFormatearTicketSinCategoria(t *testing.T) {
 	out := formatearTicket("7", 1, "Comedor", "", lineas, "Efectivo", 130, 0, time.Date(2026, 12, 14, 14, 20, 0, 0, time.UTC))
 	vista := etiquetas.ReplaceAllString(strings.ReplaceAll(out, "{br}", "\n"), "")
 
-	if strings.Contains(vista, "--  --") || strings.Contains(vista, "-- --") {
-		t.Fatalf("no debería imprimir encabezado vacío en el ticket:\n%s", vista)
+	if strings.Contains(vista, "-- ") {
+		t.Fatalf("no debería imprimir encabezados de categoría en el ticket:\n%s", vista)
 	}
-	if !strings.Contains(vista, "Platillo Sin Cat") || !strings.Contains(vista, "-- BEBIDAS --") {
-		t.Fatalf("faltan platillos o encabezado esperado:\n%s", vista)
+	posSinCat := strings.Index(vista, "Platillo Sin Cat")
+	posBebida := strings.Index(vista, "Refresco 355 ml")
+	if posSinCat < 0 || posBebida < 0 || posSinCat > posBebida {
+		t.Fatalf("orden inesperado de platillos en el ticket:\n%s", vista)
 	}
 }
 

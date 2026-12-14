@@ -90,20 +90,6 @@ func ordenarItemsOrden(items []ItemOrden) {
 	})
 }
 
-// formatearEncabezadoCategoria genera un título de categoría dentro del ancho del ticket.
-func formatearEncabezadoCategoria(categoria string) string {
-	upper := strings.ToUpper(strings.TrimSpace(categoria))
-	const (
-		prefijo = "-- "
-		sufijo  = " --"
-		maxCat  = anchoTicket - 6
-	)
-	if r := []rune(upper); len(r) > maxCat {
-		upper = strings.TrimSpace(string(r[:maxCat]))
-	}
-	return prefijo + upper + sufijo
-}
-
 // padDer rellena con espacios a la derecha hasta n caracteres (cuenta letras, no bytes).
 func padDer(s string, n int) string {
 	if l := utf8.RuneCountInString(s); l < n {
@@ -185,14 +171,7 @@ func formatearTicket(ordenID string, mesa int, tipo string, clienteNombre string
 	ordenadas := append([]LineaTicket(nil), lineas...)
 	ordenarLineasTicket(ordenadas)
 
-	categoriaActual := ""
 	for _, l := range ordenadas {
-		catTrim := strings.TrimSpace(l.Categoria)
-		catNorm := normalizarCategoria(catTrim)
-		if catTrim != "" && catNorm != categoriaActual {
-			sb.WriteString("{left}{b}" + formatearEncabezadoCategoria(catTrim) + "{/b}{/left}{br}")
-			categoriaActual = catNorm
-		}
 		partes := partirTexto(l.Nombre, colNombre)
 		if len(partes) == 0 {
 			partes = []string{""}
