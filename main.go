@@ -133,6 +133,17 @@ func main() {
 	router.GET("/api/ordenes/:id", getOrden)
 	router.POST("/api/ordenes/:id/pagar", pagarOrden)
 
+	// Panel de Administrador (histórico y gestión de platillos)
+	router.POST("/api/admin/login", adminLogin)
+	admin := router.Group("/api/admin", requerirAdmin())
+	{
+		admin.GET("/reporte", adminGetReporte)
+		admin.GET("/productos", adminGetProductos)
+		admin.POST("/productos", adminCrearProducto)
+		admin.PUT("/productos/:id", adminActualizarProducto)
+		admin.PATCH("/productos/:id/estado", adminCambiarEstadoProducto)
+	}
+
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"

@@ -28,6 +28,7 @@ Este archivo proporciona el contexto completo del ecosistema **Mariscos El Rinco
 
 ### Backend Go (`/home/lordcuaji17/Documents/backend-restaurante`)
 - `main.go`: Rutas Gin, controladores de mesas/productos/órdenes, `cancelarOrden`, `agregarProductosLote`, `pagarOrden`, `cobrarEnTerminal`, `procesarImpresion`, `asegurarEsquema` (migración automática de `'Cancelada'` en `ordenes.estado`).
+- `admin.go` & `admin_test.go`: Autenticación fija de administrador (`ADMIN_USER`/`ADMIN_PASS`, token HMAC 24 h), reporte histórico de ventas (`dia`, `semana`, `mes`, `rango`, `todo`) y CRUD de platillos.
 - `ticket.go`: Formateo térmico 58 mm (32 columnas UTF-8) con etiquetas de Mercado Pago Point y agrupación/ordenamiento por categoría (`prioridadCategoria`, `ordenarLineasTicket`, `ordenarItemsOrden`, `formatearTicket`).
 - `ticket_test.go`: Pruebas unitarias de formato de tickets, agrupación por categoría y consolidación de lotes.
 - `schema.sql` / `init.sql` / `seed_data.sql`: Esquema SQL de `mesas`, `ordenes`, `orden_detalles`, `productos` y catálogo inicial.
@@ -60,6 +61,12 @@ Este archivo proporciona el contexto completo del ecosistema **Mariscos El Rinco
 | `POST` | `/api/ordenes/:id/cancelar` | Marca orden abierta como `'Cancelada'` y libera la mesa si no tiene otras cuentas abiertas. |
 | `POST` | `/api/ordenes/:id/pagar` | Cobra (`Efectivo` o `Tarjeta` con terminal Point Smart), marca `Pagada`, libera mesa e imprime ticket. |
 | `POST` | `/api/ordenes/:id/imprimir` | Reimprime ticket térmico en la terminal. |
+| `POST` | `/api/admin/login` | Inicia sesión admin fijo (`ADMIN_USER` / `ADMIN_PASS`), devuelve token Bearer 24 h. |
+| `GET` | `/api/admin/reporte` | Reporte de ventas (`periodo=dia\|semana\|mes\|rango\|todo`, `desde`, `hasta`). |
+| `GET` | `/api/admin/productos` | Lista todo el catálogo (activos e inactivos) para administración. |
+| `POST` | `/api/admin/productos` | Crea un platillo nuevo en `productos`. |
+| `PUT` | `/api/admin/productos/:id` | Actualiza nombre, precio, categoría y estado de un platillo. |
+| `PATCH` | `/api/admin/productos/:id/estado` | Activa o desactiva un platillo sin eliminarlo. |
 
 ---
 

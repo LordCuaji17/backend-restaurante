@@ -15,6 +15,8 @@ PORT=8080
 DB_DSN=b2thQBey2Je3Y3i.root:<PASSWORD>@tcp(gateway01.us-east-1.prod.aws.tidbcloud.com:4000)/db_restaurante?tls=true
 MP_ACCESS_TOKEN=<TOKEN_PRODUCCION>
 MP_TERMINAL_ID=NEWLAND_N950__N950NCD300083779
+ADMIN_USER=admin
+ADMIN_PASS=<CONTRASEÑA_ADMIN>
 ```
 
 ## 💳 Flujo de pago con tarjeta
@@ -30,6 +32,10 @@ El pago en efectivo no cambia: se registra e imprime de inmediato.
 - **Cancelar pedido (`POST /api/ordenes/:id/cancelar`):** Marca una orden abierta (de mesa o para llevar) con estado `Cancelada` conservando el historial y libera la mesa automáticamente si no tiene otras cuentas abiertas. Al arrancar, `asegurarEsquema` agrega `'Cancelada'` a `ordenes.estado` en bases existentes.
 - **Agregar varios platillos en lote (`POST /api/ordenes/:id/agregar-lote`):** Recibe `{"items": [{"producto_id": 1, "cantidad": 2}, ...]}` y los registra en una sola transacción devolviendo la orden actualizada.
 - **Agrupación por categoría en orden y ticket:** `ItemOrden` incluye el campo `categoria` y tanto la lista de la orden (`GET /api/ordenes/:id`, `GET /api/mesas/:id/orden`) como el ticket impreso agrupan/ordenan los productos por especialidad/categoría dejando **Órdenes Extra** y **Bebidas** al final (en el ticket impreso sin títulos intermedios para mantener el diseño limpio).
+- **Panel de Administrador (`/api/admin/*`):**
+  - `POST /api/admin/login`: Autenticación fija configurable con `ADMIN_USER` / `ADMIN_PASS` (default `admin` / `rinconcito2026`), devuelve token HMAC con duración de 24 h.
+  - `GET /api/admin/reporte`: Histórico de ventas por `periodo` (`dia`, `semana`, `mes`, `rango`, `todo`) con totales en Efectivo, Tarjeta, Comedor, Para Llevar, propinas, más vendidos y listado de órdenes.
+  - `GET /api/admin/productos`, `POST /api/admin/productos`, `PUT /api/admin/productos/:id`, `PATCH /api/admin/productos/:id/estado`: Administración del catálogo (crear, editar y activar/desactivar platillos).
 
 ## 📍 Ubicaciones locales y contexto completo
 - **Backend Go:** `/home/lordcuaji17/Documents/backend-restaurante`
