@@ -130,7 +130,11 @@ func main() {
 	router.POST("/api/ordenes/:id/quitar", quitarProducto)
 	router.POST("/api/ordenes/:id/agregar-personalizado", agregarProductoPersonalizado)
 	router.POST("/api/ordenes/:id/cancelar", cancelarOrden)
+	router.POST("/api/ordenes/:id/precuenta", imprimirPrecuenta)
+	router.POST("/api/ordenes/:id/reabrir", reabrirOrden)
 	router.POST("/api/ordenes/:id/imprimir", imprimirTicket)
+	router.GET("/api/turno/actual", getTurnoActual)
+	router.POST("/api/turno/cerrar", cerrarDia)
 	router.GET("/api/mesas/:id/orden", getOrdenAbierta)
 	router.GET("/api/ordenes/:id", getOrden)
 	router.POST("/api/ordenes/:id/pagar", pagarOrden)
@@ -188,6 +192,33 @@ func asegurarEsquema(db *sql.DB) {
 	if tieneEsPrueba == 0 {
 		if _, err := db.Exec("ALTER TABLE ordenes ADD COLUMN es_prueba TINYINT(1) NOT NULL DEFAULT 0"); err != nil {
 			log.Printf("Aviso: no se pudo agregar ordenes.es_prueba: %v", err)
+		}
+	}
+
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS cortes_dia (
+			id INT AUTO_INCREMENT PRIMARY KEY,
+			fecha_cierre DATETIME DEFAULT CURRENT_TIMESTAMP,
+			ordenes_pagadas INT DEFAULT 0,
+			ordenes_canceladas INT DEFAULT 0,
+			total_vendido DECIMAL(10,2) DEFAULT 0.00,
+			total_efectivo DECIMAL(10,2) DEFAULT 0.00,
+			total_tarjeta DECIMAL(10,2) DEFAULT 0.00,
+			total_propinas DECIMAL(10,2) DEFAULT 0.00
+		)`); err != nil {
+		log.Printf("Aviso: no se pudo verificar tabla cortes_dia: %v", err)
+	}
+
+	var tieneCorteID int
+	err = db.QueryRow(`
+		SELECT COUNT(*)
+		FROM INFORMATION_SCHEMA.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE()
+		  AND TABLE_NAME = 'ordenes'
+		  AND COLUMN_NAME = 'corte_id'`).Scan(&tieneCorteID)
+	if err == nil && tieneCorteID == 0 {
+		if _, err := db.Exec("ALTER TABLE ordenes ADD COLUMN corte_id INT DEFAULT NULL"); err != nil {
+			log.Printf("Aviso: no se pudo agregar ordenes.corte_id: %v", err)
 		}
 	}
 
@@ -1024,26 +1055,24 @@ func cobrarEnTerminal(ordenID string, totalFinal float64) error {
 	return fmt.Errorf("tiempo agotado esperando el pago con tarjeta; el cobro fue cancelado")
 }
 
-func procesarImpresion(ordenID string, metodoPago string, total float64, propina float64) error {
+func cargarDatosTicketOrden(ordenID string) (mesa int, tipoStr string, cli string, lineas []LineaTicket, totalCalculado float64, err error) {
 	var mesaNum sql.NullInt64
 	var clienteNombre sql.NullString
 	var tipo sql.NullString
-	err := db.QueryRow(`
+	err = db.QueryRow(`
 		SELECT m.numero_mesa, o.cliente_nombre, o.tipo
 		FROM ordenes o LEFT JOIN mesas m ON o.mesa_id = m.id WHERE o.id = ?`, ordenID).Scan(&mesaNum, &clienteNombre, &tipo)
 	if err != nil {
-		return err
+		return 0, "", "", nil, 0, err
 	}
 
-	mesa := 0
 	if mesaNum.Valid {
 		mesa = int(mesaNum.Int64)
 	}
-	cli := ""
 	if clienteNombre.Valid {
 		cli = clienteNombre.String
 	}
-	tipoStr := "Comedor"
+	tipoStr = "Comedor"
 	if tipo.Valid && tipo.String != "" {
 		tipoStr = tipo.String
 	}
@@ -1055,12 +1084,10 @@ func procesarImpresion(ordenID string, metodoPago string, total float64, propina
 		WHERE od.orden_id = ?
 		GROUP BY p.id, p.nombre, p.categoria, od.precio_unitario ORDER BY MIN(od.id)`, ordenID)
 	if err != nil {
-		return err
+		return 0, "", "", nil, 0, err
 	}
 	defer rows.Close()
 
-	var lineas []LineaTicket
-	var totalCalculado float64 = 0.0
 	for rows.Next() {
 		var l LineaTicket
 		var precioUnit float64
@@ -1070,29 +1097,17 @@ func procesarImpresion(ordenID string, metodoPago string, total float64, propina
 			lineas = append(lineas, l)
 		}
 	}
+	return mesa, tipoStr, cli, lineas, totalCalculado, nil
+}
 
-	descuento := 0.0
-	if strings.EqualFold(metodoPago, "Tarjeta") {
-		if total <= 0 {
-			total = totalCalculado + propina
-		}
-	} else {
-		if total <= 0 {
-			total, descuento = calcularTotalCobro(totalCalculado, metodoPago, 0)
-		} else if totalCalculado > total {
-			descuento = totalCalculado - total
-		}
-	}
-
-	ticketText := formatearTicket(ordenID, mesa, tipoStr, cli, lineas, metodoPago, total, propina, descuento, time.Now())
-
+func enviarImpresionPoint(referencia string, ticketText string) error {
 	accessToken := os.Getenv("MP_ACCESS_TOKEN")
 	deviceID := os.Getenv("MP_TERMINAL_ID")
 	if accessToken == "" || deviceID == "" {
 		return fmt.Errorf("faltan credenciales de Mercado Pago en variables de entorno")
 	}
 
-	idempotencyKey := fmt.Sprintf("print-orden-%s-%d", ordenID, time.Now().UnixNano())
+	idempotencyKey := fmt.Sprintf("print-%s-%d", referencia, time.Now().UnixNano())
 	payload := map[string]interface{}{
 		"type":               "print",
 		"external_reference": idempotencyKey,
@@ -1122,4 +1137,27 @@ func procesarImpresion(ordenID string, metodoPago string, total float64, propina
 		return fmt.Errorf("Mercado Pago rechazó la impresión (status %d)", resp.StatusCode)
 	}
 	return nil
+}
+
+func procesarImpresion(ordenID string, metodoPago string, total float64, propina float64) error {
+	mesa, tipoStr, cli, lineas, totalCalculado, err := cargarDatosTicketOrden(ordenID)
+	if err != nil {
+		return err
+	}
+
+	descuento := 0.0
+	if strings.EqualFold(metodoPago, "Tarjeta") {
+		if total <= 0 {
+			total = totalCalculado + propina
+		}
+	} else {
+		if total <= 0 {
+			total, descuento = calcularTotalCobro(totalCalculado, metodoPago, 0)
+		} else if totalCalculado > total {
+			descuento = totalCalculado - total
+		}
+	}
+
+	ticketText := formatearTicket(ordenID, mesa, tipoStr, cli, lineas, metodoPago, total, propina, descuento, time.Now().In(zonaMexico()))
+	return enviarImpresionPoint("orden-"+ordenID, ticketText)
 }

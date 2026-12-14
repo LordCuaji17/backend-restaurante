@@ -157,24 +157,34 @@ func calcularTotalCobro(subtotal float64, metodoPago string, propina float64) (t
 	return totalEfectivo, descuento
 }
 
-// formatearTicket arma el texto con las etiquetas de Mercado Pago Point.
-// Cada renglón mide exactamente anchoTicket caracteres para que las columnas queden alineadas:
-//
-//	CANT PRODUCTO            IMPORTE
-//	  2  Piña Rellena de     $470.00
-//	     Mariscos
-func formatearTicket(ordenID string, mesa int, tipo string, clienteNombre string, lineas []LineaTicket, metodoPago string, total float64, propina float64, descuento float64, fecha time.Time) string {
+// ResumenCorteTicket concentra los montos del turno para imprimir el corte del día.
+type ResumenCorteTicket struct {
+	OrdenesPagadas    int
+	OrdenesCanceladas int
+	TotalVendido      float64
+	EfectivoCant      int
+	EfectivoTotal     float64
+	TarjetaCant       int
+	TarjetaTotal      float64
+	ComedorTotal      float64
+	ParaLlevarTotal   float64
+	TotalPropinas     float64
+}
+
+func escribirEncabezadoYLineas(sb *strings.Builder, ordenID string, mesa int, tipo string, clienteNombre string, subtituloExtra string, lineas []LineaTicket, fecha time.Time) {
 	const (
 		colCant   = 5 // "  2 "
 		colPrecio = 9 // "$1370.00" + margen
 		colNombre = anchoTicket - colCant - colPrecio
 	)
-	var sb strings.Builder
 	izq := func(texto string) { sb.WriteString("{left}" + texto + "{/left}{br}") }
 	sep := strings.Repeat("-", anchoTicket)
 
 	sb.WriteString("{center}{w}{b}MARISCOS{/b}{/w}{/center}{br}")
 	sb.WriteString("{center}{w}{b}EL RINCONCITO{/b}{/w}{/center}{br}")
+	if subtituloExtra != "" {
+		sb.WriteString("{center}{b}" + subtituloExtra + "{/b}{/center}{br}")
+	}
 	if tipo == "Para Llevar" {
 		sb.WriteString("{center}{b}*** PARA LLEVAR ***{/b}{/center}{br}")
 		if clienteNombre != "" {
@@ -204,8 +214,18 @@ func formatearTicket(ordenID string, mesa int, tipo string, clienteNombre string
 			izq(strings.Repeat(" ", colCant) + padDer(resto, colNombre) + strings.Repeat(" ", colPrecio))
 		}
 	}
-
 	izq(sep)
+}
+
+// formatearTicket arma el texto con las etiquetas de Mercado Pago Point.
+// Cada renglón mide exactamente anchoTicket caracteres para que las columnas queden alineadas.
+func formatearTicket(ordenID string, mesa int, tipo string, clienteNombre string, lineas []LineaTicket, metodoPago string, total float64, propina float64, descuento float64, fecha time.Time) string {
+	var sb strings.Builder
+	izq := func(texto string) { sb.WriteString("{left}" + texto + "{/left}{br}") }
+	sep := strings.Repeat("-", anchoTicket)
+
+	escribirEncabezadoYLineas(&sb, ordenID, mesa, tipo, clienteNombre, "", lineas, fecha)
+
 	if descuento > 0 {
 		subtotalComida := total + descuento
 		izq(padDer("SUBTOTAL:", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", subtotalComida), 10))
@@ -224,6 +244,54 @@ func formatearTicket(ordenID string, mesa int, tipo string, clienteNombre string
 	izq(sep)
 	sb.WriteString("{br}{center}¡Gracias por su visita!{/center}{br}")
 	sb.WriteString("{center}{s}Vuelva pronto{/s}{/center}{br}{br}{br}")
+	return sb.String()
+}
+
+// formatearPrecuenta imprime los platillos y ambos totales (Tarjeta y Efectivo -4%) sin cobrar.
+func formatearPrecuenta(ordenID string, mesa int, tipo string, clienteNombre string, lineas []LineaTicket, totalTarjeta, totalEfectivo, descuentoEfectivo float64, fecha time.Time) string {
+	var sb strings.Builder
+	izq := func(texto string) { sb.WriteString("{left}" + texto + "{/left}{br}") }
+	sep := strings.Repeat("-", anchoTicket)
+
+	escribirEncabezadoYLineas(&sb, ordenID, mesa, tipo, clienteNombre, "*** PRE-CUENTA ***", lineas, fecha)
+
+	sb.WriteString("{left}{b}" + padDer("TOTAL TARJETA:", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", totalTarjeta), 10) + "{/b}{/left}{br}")
+	sb.WriteString("{left}{b}" + padDer("EFECTIVO (-4%):", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", totalEfectivo), 10) + "{/b}{/left}{br}")
+	if descuentoEfectivo > 0 {
+		sb.WriteString(fmt.Sprintf("{center}Ahorra $%.2f en efectivo{/center}{br}", descuentoEfectivo))
+	}
+	izq(sep)
+	sb.WriteString("{center}{s}Pre-cuenta informativa{/s}{/center}{br}{br}{br}")
+	return sb.String()
+}
+
+// formatearTicketCorteDia imprime el resumen de corte de caja al cerrar el día.
+func formatearTicketCorteDia(corteID int64, r ResumenCorteTicket, fecha time.Time) string {
+	var sb strings.Builder
+	izq := func(texto string) { sb.WriteString("{left}" + texto + "{/left}{br}") }
+	sep := strings.Repeat("-", anchoTicket)
+
+	sb.WriteString("{center}{w}{b}MARISCOS{/b}{/w}{/center}{br}")
+	sb.WriteString("{center}{w}{b}EL RINCONCITO{/b}{/w}{/center}{br}")
+	sb.WriteString("{center}{b}*** CORTE DEL DÍA ***{/b}{/center}{br}")
+	sb.WriteString(fmt.Sprintf("{center}Corte #%d{/center}{br}", corteID))
+	sb.WriteString("{center}" + fecha.Format("02/01/2006 15:04") + "{/center}{br}")
+	izq(sep)
+	izq(padDer("PAGADAS:", anchoTicket-6) + padIzq(fmt.Sprintf("%d", r.OrdenesPagadas), 6))
+	izq(padDer("CANCELADAS:", anchoTicket-6) + padIzq(fmt.Sprintf("%d", r.OrdenesCanceladas), 6))
+	izq(sep)
+	izq(padDer(fmt.Sprintf("EFECTIVO (%d):", r.EfectivoCant), anchoTicket-11) + padIzq(fmt.Sprintf("$%.2f", r.EfectivoTotal), 11))
+	izq(padDer(fmt.Sprintf("TARJETA (%d):", r.TarjetaCant), anchoTicket-11) + padIzq(fmt.Sprintf("$%.2f", r.TarjetaTotal), 11))
+	izq(sep)
+	izq(padDer("COMEDOR:", anchoTicket-11) + padIzq(fmt.Sprintf("$%.2f", r.ComedorTotal), 11))
+	izq(padDer("PARA LLEVAR:", anchoTicket-11) + padIzq(fmt.Sprintf("$%.2f", r.ParaLlevarTotal), 11))
+	if r.TotalPropinas > 0 {
+		izq(padDer("PROPINAS:", anchoTicket-11) + padIzq(fmt.Sprintf("$%.2f", r.TotalPropinas), 11))
+	}
+	izq(sep)
+	sb.WriteString("{left}{b}{w}" + padDer("TOTAL", 6) + padIzq(fmt.Sprintf("$%.2f", r.TotalVendido), anchoTicket/2-6) + "{/w}{/b}{/left}{br}")
+	izq(sep)
+	sb.WriteString("{center}{s}Cierre de turno{/s}{/center}{br}{br}{br}")
 	return sb.String()
 }
 

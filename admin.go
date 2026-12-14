@@ -655,6 +655,11 @@ func adminReiniciarHistorial(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron liberar las mesas"})
 			return
 		}
+		if _, err := tx.Exec("DELETE FROM cortes_dia"); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron limpiar los cortes"})
+			return
+		}
 	} else {
 		if _, err := tx.Exec("DELETE FROM orden_detalles WHERE orden_id IN (SELECT id FROM ordenes WHERE estado IN ('Pagada', 'Cancelada') OR COALESCE(es_prueba, 0) = 1)"); err != nil {
 			tx.Rollback()
@@ -672,6 +677,11 @@ func adminReiniciarHistorial(c *gin.Context) {
 		if err := liberarMesasSinOrdenesAbiertas(tx); err != nil {
 			tx.Rollback()
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron liberar las mesas"})
+			return
+		}
+		if _, err := tx.Exec("DELETE FROM cortes_dia"); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron limpiar los cortes"})
 			return
 		}
 	}

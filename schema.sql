@@ -17,6 +17,26 @@
 /*M!100616 SET @OLD_NOTE_VERBOSITY=@@NOTE_VERBOSITY, NOTE_VERBOSITY=0 */;
 
 --
+-- Table structure for table `cortes_dia`
+--
+
+DROP TABLE IF EXISTS `cortes_dia`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!40101 SET character_set_client = utf8mb4 */;
+CREATE TABLE `cortes_dia` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `fecha_cierre` datetime DEFAULT current_timestamp(),
+  `ordenes_pagadas` int(11) DEFAULT 0,
+  `ordenes_canceladas` int(11) DEFAULT 0,
+  `total_vendido` decimal(10,2) DEFAULT 0.00,
+  `total_efectivo` decimal(10,2) DEFAULT 0.00,
+  `total_tarjeta` decimal(10,2) DEFAULT 0.00,
+  `total_propinas` decimal(10,2) DEFAULT 0.00,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
 -- Table structure for table `mesas`
 --
 
@@ -73,6 +93,7 @@ CREATE TABLE `ordenes` (
   `comision` decimal(10,2) DEFAULT 0.00,
   `propina` decimal(10,2) DEFAULT 0.00,
   `es_prueba` tinyint(1) DEFAULT 0,
+  `corte_id` int(11) DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `mesa_id` (`mesa_id`),
   CONSTRAINT `ordenes_ibfk_1` FOREIGN KEY (`mesa_id`) REFERENCES `mesas` (`id`)

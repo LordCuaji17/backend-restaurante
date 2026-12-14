@@ -60,7 +60,11 @@ Este archivo proporciona el contexto completo del ecosistema **Mariscos El Rinco
 | `POST` | `/api/ordenes/:id/agregar-personalizado` | Agrega platillo fuera de menú (opcionalmente lo guarda en `productos`). |
 | `POST` | `/api/ordenes/:id/cancelar` | Marca orden abierta como `'Cancelada'` y libera la mesa si no tiene otras cuentas abiertas. |
 | `POST` | `/api/ordenes/:id/pagar` | Cobra (`Efectivo` o `Tarjeta` con terminal Point Smart), marca `Pagada`, libera mesa e imprime ticket. |
+| `POST` | `/api/ordenes/:id/precuenta` | Imprime pre-cuenta informativa (Tarjeta y Efectivo -4%) sin cerrar la orden. |
+| `POST` | `/api/ordenes/:id/reabrir` | Reabre cuenta pagada en efectivo del turno actual para agregar más platillos. |
 | `POST` | `/api/ordenes/:id/imprimir` | Reimprime ticket térmico en la terminal. |
+| `GET` | `/api/turno/actual` | Resumen y cuentas del turno actual aún sin corte de día. |
+| `POST` | `/api/turno/cerrar` | Cierra el día (`cortes_dia`) e imprime ticket de corte en Point Smart. |
 | `POST` | `/api/admin/login` | Inicia sesión admin fijo (`ADMIN_USER` / `ADMIN_PASS`), devuelve token Bearer 24 h. |
 | `GET` | `/api/admin/reporte` | Reporte de ventas (`periodo=dia\|semana\|mes\|rango\|todo`, `desde`, `hasta`). |
 | `GET` | `/api/admin/productos` | Lista todo el catálogo (activos e inactivos) para administración. |

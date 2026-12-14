@@ -37,6 +37,10 @@ El pago en efectivo aplica automáticamente **4% de descuento** sobre el total d
   - `GET /api/admin/reporte`: Histórico de ventas por `periodo` (`dia`, `semana`, `mes`, `rango`, `todo`) con totales en Efectivo, Tarjeta, Comedor, Para Llevar, propinas, más vendidos y listado de órdenes.
   - `GET /api/admin/productos`, `POST /api/admin/productos`, `PUT /api/admin/productos/:id`, `PATCH /api/admin/productos/:id/estado`: Administración del catálogo (crear, editar y activar/desactivar platillos).
   - **Modo Pruebas y reinicio de histórico:** Las órdenes marcadas con `es_prueba: true` no entran al histórico real ni cobran tarjeta en la terminal Point Smart. Además incluye `POST /api/admin/limpiar-pruebas` y `POST /api/admin/reiniciar-historial` (con confirmación de contraseña) para dejar las ventas en `$0.00`.
+- **Pre-cuenta, reabrir efectivo y cierre de día (`turno.go`):**
+  - `POST /api/ordenes/:id/precuenta`: Imprime ticket informativo con totales de **Tarjeta** y **Efectivo (-4%)** sin cerrar ni cobrar la orden.
+  - `POST /api/ordenes/:id/reabrir`: Reabre cuentas pagadas en **Efectivo** del turno actual (restaurando el subtotal real para agregar más platillos).
+  - `GET /api/turno/actual` y `POST /api/turno/cerrar`: Muestra el turno abierto y realiza el **corte del día** (con impresión térmica en Point Smart).
 
 ## 📍 Ubicaciones locales y contexto completo
 - **Backend Go:** `/home/lordcuaji17/Documents/backend-restaurante`

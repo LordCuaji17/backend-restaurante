@@ -263,3 +263,70 @@ func TestConsolidarItemsLote(t *testing.T) {
 		}
 	}
 }
+
+func verificarAnchoLineasTicket(t *testing.T, raw string) {
+	t.Helper()
+	for _, rawLine := range strings.Split(raw, "{br}") {
+		if rawLine == "" {
+			continue
+		}
+		limpia := etiquetas.ReplaceAllString(rawLine, "")
+		limite := anchoTicket
+		if strings.Contains(rawLine, "{w}") {
+			limite = anchoTicket / 2
+		}
+		if n := utf8.RuneCountInString(limpia); n > limite {
+			t.Fatalf("línea excede %d caracteres (%d): %q", limite, n, limpia)
+		}
+	}
+}
+
+func TestFormatearPrecuenta(t *testing.T) {
+	lineas := []LineaTicket{
+		{Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 2, Subtotal: 70},
+		{Nombre: "Piña Rellena de Mariscos", Categoria: "Especialidades", Cantidad: 1, Subtotal: 235},
+	}
+	totTarj := 305.0
+	totEfec, desc := calcularTotalCobro(totTarj, "Efectivo", 0)
+	out := formatearPrecuenta("19", 2, "Comedor", "", lineas, totTarj, totEfec, desc, time.Date(2026, 12, 14, 16, 45, 0, 0, time.UTC))
+	vista := etiquetas.ReplaceAllString(strings.ReplaceAll(out, "{br}", "\n"), "")
+	t.Log("\n" + vista)
+
+	for _, esperado := range []string{"*** PRE-CUENTA ***", "TOTAL TARJETA:", "EFECTIVO (-4%):", "$305.00", "$292.00", "Ahorra $13.00"} {
+		if !strings.Contains(vista, esperado) {
+			t.Fatalf("falta %q en pre-cuenta:\n%s", esperado, vista)
+		}
+	}
+	if strings.Contains(vista, "-- ESPECIALIDADES --") || strings.Contains(vista, "-- BEBIDAS --") {
+		t.Fatalf("la pre-cuenta no debe imprimir encabezados de categoría")
+	}
+	if strings.Index(vista, "Piña Rellena") > strings.Index(vista, "Refresco 355 ml") {
+		t.Fatalf("bebidas debe ir al final en pre-cuenta")
+	}
+	verificarAnchoLineasTicket(t, out)
+}
+
+func TestFormatearTicketCorteDia(t *testing.T) {
+	res := ResumenCorteTicket{
+		OrdenesPagadas:    12,
+		OrdenesCanceladas: 2,
+		TotalVendido:      4520.00,
+		EfectivoCant:      8,
+		EfectivoTotal:     2810.00,
+		TarjetaCant:       4,
+		TarjetaTotal:      1710.00,
+		ComedorTotal:      3600.00,
+		ParaLlevarTotal:   920.00,
+		TotalPropinas:     180.00,
+	}
+	out := formatearTicketCorteDia(7, res, time.Date(2026, 12, 14, 21, 30, 0, 0, time.UTC))
+	vista := etiquetas.ReplaceAllString(strings.ReplaceAll(out, "{br}", "\n"), "")
+	t.Log("\n" + vista)
+
+	for _, esperado := range []string{"*** CORTE DEL DÍA ***", "Corte #7", "EFECTIVO (8):", "$2810.00", "TARJETA (4):", "$1710.00", "$4520.00"} {
+		if !strings.Contains(vista, esperado) {
+			t.Fatalf("falta %q en corte del día:\n%s", esperado, vista)
+		}
+	}
+	verificarAnchoLineasTicket(t, out)
+}
