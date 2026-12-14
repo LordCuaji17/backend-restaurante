@@ -66,7 +66,7 @@ CREATE TABLE `ordenes` (
   `mesa_id` int(11) DEFAULT NULL,
   `cliente_nombre` varchar(100) DEFAULT NULL,
   `tipo` enum('Comedor','Para Llevar') DEFAULT 'Comedor',
-  `estado` enum('Abierta','Impresa','Pagada') DEFAULT 'Abierta',
+  `estado` enum('Abierta','Impresa','Pagada','Cancelada') DEFAULT 'Abierta',
   `fecha_creacion` datetime DEFAULT current_timestamp(),
   `total` decimal(10,2) DEFAULT 0.00,
   `metodo_pago` varchar(20) DEFAULT NULL,

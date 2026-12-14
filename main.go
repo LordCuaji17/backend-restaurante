@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,6 +44,10 @@ type AgregarProductoRequest struct {
 	Cantidad   int `json:"cantidad" binding:"required,min=1"`
 }
 
+type AgregarProductosLoteRequest struct {
+	Items []AgregarProductoRequest `json:"items" binding:"required,min=1,dive"`
+}
+
 type AgregarPersonalizadoRequest struct {
 	Nombre      string  `json:"nombre" binding:"required"`
 	Precio      float64 `json:"precio" binding:"required"`
@@ -64,6 +69,7 @@ type QuitarProductoRequest struct {
 type ItemOrden struct {
 	ProductoID int     `json:"producto_id"`
 	Nombre     string  `json:"nombre"`
+	Categoria  string  `json:"categoria"`
 	Cantidad   int     `json:"cantidad"`
 	Subtotal   float64 `json:"subtotal"`
 }
@@ -108,6 +114,7 @@ func main() {
 		log.Fatal("Error al conectar con MariaDB:", err)
 	}
 	fmt.Println("Conexión a MariaDB exitosa")
+	asegurarEsquema(db)
 
 	router := gin.Default()
 
@@ -117,8 +124,10 @@ func main() {
 	router.POST("/api/ordenes", crearOrden)
 	router.GET("/api/ordenes/para-llevar", getOrdenesParaLlevar)
 	router.POST("/api/ordenes/:id/agregar", agregarProducto)
+	router.POST("/api/ordenes/:id/agregar-lote", agregarProductosLote)
 	router.POST("/api/ordenes/:id/quitar", quitarProducto)
 	router.POST("/api/ordenes/:id/agregar-personalizado", agregarProductoPersonalizado)
+	router.POST("/api/ordenes/:id/cancelar", cancelarOrden)
 	router.POST("/api/ordenes/:id/imprimir", imprimirTicket)
 	router.GET("/api/mesas/:id/orden", getOrdenAbierta)
 	router.GET("/api/ordenes/:id", getOrden)
@@ -129,6 +138,79 @@ func main() {
 		port = "8080"
 	}
 	router.Run("0.0.0.0:" + port)
+}
+
+// asegurarEsquema actualiza ordenes.estado en bases existentes para permitir 'Cancelada'.
+func asegurarEsquema(db *sql.DB) {
+	var columnType string
+	err := db.QueryRow(`
+		SELECT COLUMN_TYPE
+		FROM INFORMATION_SCHEMA.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE()
+		  AND TABLE_NAME = 'ordenes'
+		  AND COLUMN_NAME = 'estado'`).Scan(&columnType)
+	if err != nil {
+		log.Printf("Aviso: no se pudo verificar el esquema de ordenes.estado: %v", err)
+		return
+	}
+	if !strings.Contains(strings.ToLower(columnType), "cancelada") {
+		if _, err := db.Exec("ALTER TABLE ordenes MODIFY COLUMN estado ENUM('Abierta','Impresa','Pagada','Cancelada') DEFAULT 'Abierta'"); err != nil {
+			log.Printf("Aviso: no se pudo actualizar ordenes.estado con 'Cancelada': %v", err)
+		}
+	}
+}
+
+// verificarOrdenAbierta valida dentro de una transacción que la orden exista y siga modificable.
+func verificarOrdenAbierta(tx *sql.Tx, ordenID string) (int, string) {
+	var estado string
+	err := tx.QueryRow("SELECT estado FROM ordenes WHERE id = ? FOR UPDATE", ordenID).Scan(&estado)
+	if err == sql.ErrNoRows {
+		return http.StatusNotFound, "La orden no existe"
+	}
+	if err != nil {
+		return http.StatusInternalServerError, "Error al consultar la orden"
+	}
+	switch estado {
+	case "Pagada":
+		return http.StatusConflict, "La orden ya fue pagada"
+	case "Cancelada":
+		return http.StatusConflict, "La orden ya fue cancelada"
+	default:
+		return 0, ""
+	}
+}
+
+// registrarDetalleOrden suma o inserta un producto dentro de orden_detalles.
+func registrarDetalleOrden(tx *sql.Tx, ordenID string, productoID int64, cantidad int, precioUnitario, subtotal float64) error {
+	var detalleID int
+	err := tx.QueryRow("SELECT id FROM orden_detalles WHERE orden_id = ? AND producto_id = ? LIMIT 1 FOR UPDATE",
+		ordenID, productoID).Scan(&detalleID)
+	if err == nil {
+		_, err = tx.Exec("UPDATE orden_detalles SET cantidad = cantidad + ?, subtotal = subtotal + ? WHERE id = ?",
+			cantidad, subtotal, detalleID)
+		return err
+	}
+	if err == sql.ErrNoRows {
+		_, err = tx.Exec("INSERT INTO orden_detalles (orden_id, producto_id, cantidad, precio_unitario, subtotal) VALUES (?, ?, ?, ?, ?)",
+			ordenID, productoID, cantidad, precioUnitario, subtotal)
+		return err
+	}
+	return err
+}
+
+// consolidarItemsLote combina cantidades de productos repetidos conservando el orden inicial.
+func consolidarItemsLote(items []AgregarProductoRequest) []AgregarProductoRequest {
+	indices := make(map[int]int, len(items))
+	consolidados := make([]AgregarProductoRequest, 0, len(items))
+	for _, item := range items {
+		if idx, existe := indices[item.ProductoID]; existe {
+			consolidados[idx].Cantidad += item.Cantidad
+		} else {
+			indices[item.ProductoID] = len(consolidados)
+			consolidados = append(consolidados, item)
+		}
+	}
+	return consolidados
 }
 
 // --- CONTROLADORES ---
@@ -236,7 +318,7 @@ func getOrdenesParaLlevar(c *gin.Context) {
 		       COALESCE(SUM(od.cantidad), 0)
 		FROM ordenes o
 		LEFT JOIN orden_detalles od ON o.id = od.orden_id
-		WHERE o.tipo = 'Para Llevar' AND o.estado != 'Pagada'
+		WHERE o.tipo = 'Para Llevar' AND o.estado NOT IN ('Pagada', 'Cancelada')
 		GROUP BY o.id, o.cliente_nombre, o.total, o.fecha_creacion
 		ORDER BY o.id DESC`)
 	if err != nil {
@@ -282,18 +364,14 @@ func agregarProducto(c *gin.Context) {
 		return
 	}
 
-	// Si el producto ya está en la cuenta, se suma a esa línea en vez de duplicarla
-	var detalleID int
-	err = tx.QueryRow("SELECT id FROM orden_detalles WHERE orden_id = ? AND producto_id = ? LIMIT 1 FOR UPDATE",
-		ordenID, req.ProductoID).Scan(&detalleID)
-	if err == nil {
-		_, err = tx.Exec("UPDATE orden_detalles SET cantidad = cantidad + ?, subtotal = subtotal + ? WHERE id = ?",
-			req.Cantidad, subtotal, detalleID)
-	} else if err == sql.ErrNoRows {
-		_, err = tx.Exec("INSERT INTO orden_detalles (orden_id, producto_id, cantidad, precio_unitario, subtotal) VALUES (?, ?, ?, ?, ?)",
-			ordenID, req.ProductoID, req.Cantidad, precioUnitario, subtotal)
+	if status, msg := verificarOrdenAbierta(tx, ordenID); status != 0 {
+		tx.Rollback()
+		c.JSON(status, gin.H{"error": msg})
+		return
 	}
-	if err != nil {
+
+	// Si el producto ya está en la cuenta, se suma a esa línea en vez de duplicarla
+	if err = registrarDetalleOrden(tx, ordenID, int64(req.ProductoID), req.Cantidad, precioUnitario, subtotal); err != nil {
 		tx.Rollback()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo registrar el platillo"})
 		return
@@ -306,12 +384,93 @@ func agregarProducto(c *gin.Context) {
 		return
 	}
 
-	tx.Commit()
+	if err = tx.Commit(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo confirmar el cambio en la cuenta"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"mensaje":  "Platillo agregado a la orden",
 		"subtotal": subtotal,
 	})
+}
+
+func agregarProductosLote(c *gin.Context) {
+	ordenIDStr := c.Param("id")
+	ordenID, err := strconv.Atoi(ordenIDStr)
+	if err != nil || ordenID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ID de orden inválido"})
+		return
+	}
+
+	var req AgregarProductosLoteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Debes enviar al menos un platillo con cantidad válida"})
+		return
+	}
+
+	consolidados := consolidarItemsLote(req.Items)
+
+	tx, err := db.Begin()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error interno de base de datos"})
+		return
+	}
+
+	if status, msg := verificarOrdenAbierta(tx, ordenIDStr); status != 0 {
+		tx.Rollback()
+		c.JSON(status, gin.H{"error": msg})
+		return
+	}
+
+	var subtotalTotal float64
+	var cantidadTotal int
+	for _, item := range consolidados {
+		var precioUnitario float64
+		err := tx.QueryRow("SELECT precio FROM productos WHERE id = ?", item.ProductoID).Scan(&precioUnitario)
+		if err == sql.ErrNoRows {
+			tx.Rollback()
+			c.JSON(http.StatusNotFound, gin.H{"error": fmt.Sprintf("El producto %d no existe en el menú", item.ProductoID)})
+			return
+		}
+		if err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al consultar el producto"})
+			return
+		}
+
+		subtotalItem := precioUnitario * float64(item.Cantidad)
+		if err := registrarDetalleOrden(tx, ordenIDStr, int64(item.ProductoID), item.Cantidad, precioUnitario, subtotalItem); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron registrar los platillos"})
+			return
+		}
+
+		subtotalTotal += subtotalItem
+		cantidadTotal += item.Cantidad
+	}
+
+	if _, err := tx.Exec("UPDATE ordenes SET total = total + ? WHERE id = ?", subtotalTotal, ordenID); err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo actualizar el total de la cuenta"})
+		return
+	}
+
+	if err := tx.Commit(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo confirmar la actualización de la cuenta"})
+		return
+	}
+
+	resp := gin.H{
+		"mensaje":         "Platillos agregados a la orden",
+		"items_agregados": len(consolidados),
+		"cantidad_total":  cantidadTotal,
+		"subtotal":        subtotalTotal,
+	}
+	if ordenActualizada, err := cargarOrden(ordenID); err == nil {
+		resp["orden"] = ordenActualizada
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 func quitarProducto(c *gin.Context) {
@@ -331,6 +490,12 @@ func quitarProducto(c *gin.Context) {
 	tx, err := db.Begin()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error interno"})
+		return
+	}
+
+	if status, msg := verificarOrdenAbierta(tx, ordenID); status != 0 {
+		tx.Rollback()
+		c.JSON(status, gin.H{"error": msg})
 		return
 	}
 
@@ -403,6 +568,12 @@ func agregarProductoPersonalizado(c *gin.Context) {
 		return
 	}
 
+	if status, msg := verificarOrdenAbierta(tx, ordenID); status != 0 {
+		tx.Rollback()
+		c.JSON(status, gin.H{"error": msg})
+		return
+	}
+
 	activo := 0
 	if req.GuardarMenu {
 		activo = 1
@@ -427,17 +598,7 @@ func agregarProductoPersonalizado(c *gin.Context) {
 	}
 
 	// Registrar o actualizar en orden_detalles
-	var detalleID int
-	err = tx.QueryRow("SELECT id FROM orden_detalles WHERE orden_id = ? AND producto_id = ? LIMIT 1 FOR UPDATE",
-		ordenID, productoID).Scan(&detalleID)
-	if err == nil {
-		_, err = tx.Exec("UPDATE orden_detalles SET cantidad = cantidad + ?, subtotal = subtotal + ? WHERE id = ?",
-			cantidad, subtotal, detalleID)
-	} else if err == sql.ErrNoRows {
-		_, err = tx.Exec("INSERT INTO orden_detalles (orden_id, producto_id, cantidad, precio_unitario, subtotal) VALUES (?, ?, ?, ?, ?)",
-			ordenID, productoID, cantidad, req.Precio, subtotal)
-	}
-	if err != nil {
+	if err = registrarDetalleOrden(tx, ordenID, productoID, cantidad, req.Precio, subtotal); err != nil {
 		tx.Rollback()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo agregar a la cuenta"})
 		return
@@ -450,7 +611,10 @@ func agregarProductoPersonalizado(c *gin.Context) {
 		return
 	}
 
-	tx.Commit()
+	if err = tx.Commit(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo confirmar la orden"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"mensaje":     "Platillo personalizado agregado con éxito",
@@ -461,9 +625,84 @@ func agregarProductoPersonalizado(c *gin.Context) {
 	})
 }
 
+func cancelarOrden(c *gin.Context) {
+	ordenID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || ordenID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ID de orden inválido"})
+		return
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error interno"})
+		return
+	}
+
+	var mesaID sql.NullInt64
+	var estado, tipo string
+	err = tx.QueryRow("SELECT mesa_id, estado, COALESCE(tipo, 'Comedor') FROM ordenes WHERE id = ? FOR UPDATE", ordenID).Scan(&mesaID, &estado, &tipo)
+	if err == sql.ErrNoRows {
+		tx.Rollback()
+		c.JSON(http.StatusNotFound, gin.H{"error": "La orden no existe"})
+		return
+	}
+	if err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al consultar la orden"})
+		return
+	}
+	if estado == "Pagada" {
+		tx.Rollback()
+		c.JSON(http.StatusConflict, gin.H{"error": "No se puede cancelar una orden que ya fue pagada"})
+		return
+	}
+	if estado == "Cancelada" {
+		tx.Rollback()
+		c.JSON(http.StatusConflict, gin.H{"error": "La orden ya fue cancelada"})
+		return
+	}
+
+	if _, err := tx.Exec("UPDATE ordenes SET estado = 'Cancelada' WHERE id = ?", ordenID); err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo cancelar la orden"})
+		return
+	}
+
+	mesaLiberada := false
+	if mesaID.Valid {
+		var otrasAbiertas int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM ordenes WHERE mesa_id = ? AND id != ? AND estado NOT IN ('Pagada', 'Cancelada')",
+			mesaID.Int64, ordenID).Scan(&otrasAbiertas); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al verificar el estado de la mesa"})
+			return
+		}
+		if otrasAbiertas == 0 {
+			if _, err := tx.Exec("UPDATE mesas SET estado = 'Libre' WHERE id = ?", mesaID.Int64); err != nil {
+				tx.Rollback()
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo liberar la mesa"})
+				return
+			}
+			mesaLiberada = true
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo confirmar la cancelación"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"mensaje":       "Pedido cancelado exitosamente",
+		"orden_id":      ordenID,
+		"tipo":          tipo,
+		"mesa_liberada": mesaLiberada,
+	})
+}
+
 func getOrdenAbierta(c *gin.Context) {
 	var ordenID int
-	err := db.QueryRow("SELECT id FROM ordenes WHERE mesa_id = ? AND estado != 'Pagada' ORDER BY id DESC LIMIT 1", c.Param("id")).Scan(&ordenID)
+	err := db.QueryRow("SELECT id FROM ordenes WHERE mesa_id = ? AND estado NOT IN ('Pagada', 'Cancelada') ORDER BY id DESC LIMIT 1", c.Param("id")).Scan(&ordenID)
 	if err != nil {
 		c.JSON(http.StatusOK, OrdenResponse{OrdenID: 0, Estado: "", Items: []ItemOrden{}})
 		return
@@ -519,20 +758,21 @@ func cargarOrden(ordenID int) (OrdenResponse, error) {
 		o.Tipo = "Comedor"
 	}
 
-	rows, err := db.Query(`SELECT p.id, p.nombre, SUM(od.cantidad), SUM(od.subtotal)
+	rows, err := db.Query(`SELECT p.id, p.nombre, COALESCE(p.categoria, ''), SUM(od.cantidad), SUM(od.subtotal)
 		FROM orden_detalles od JOIN productos p ON od.producto_id = p.id
 		WHERE od.orden_id = ?
-		GROUP BY p.id, p.nombre ORDER BY MIN(od.id)`, ordenID)
+		GROUP BY p.id, p.nombre, p.categoria ORDER BY MIN(od.id)`, ordenID)
 	if err != nil {
 		return o, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var it ItemOrden
-		if rows.Scan(&it.ProductoID, &it.Nombre, &it.Cantidad, &it.Subtotal) == nil {
+		if rows.Scan(&it.ProductoID, &it.Nombre, &it.Categoria, &it.Cantidad, &it.Subtotal) == nil {
 			o.Items = append(o.Items, it)
 		}
 	}
+	ordenarItemsOrden(o.Items)
 	return o, nil
 }
 
@@ -547,8 +787,17 @@ func pagarOrden(c *gin.Context) {
 
 	var mesaID sql.NullInt64
 	var subtotal float64
-	if err := db.QueryRow("SELECT mesa_id, total FROM ordenes WHERE id = ?", ordenID).Scan(&mesaID, &subtotal); err != nil {
+	var estado string
+	if err := db.QueryRow("SELECT mesa_id, total, estado FROM ordenes WHERE id = ?", ordenID).Scan(&mesaID, &subtotal, &estado); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "La orden no existe"})
+		return
+	}
+	if estado == "Pagada" {
+		c.JSON(http.StatusConflict, gin.H{"error": "La orden ya fue pagada"})
+		return
+	}
+	if estado == "Cancelada" {
+		c.JSON(http.StatusConflict, gin.H{"error": "No se puede cobrar una orden cancelada"})
 		return
 	}
 
@@ -597,6 +846,12 @@ func pagarOrden(c *gin.Context) {
 	tx, err := db.Begin()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error interno"})
+		return
+	}
+
+	if status, msg := verificarOrdenAbierta(tx, ordenID); status != 0 {
+		tx.Rollback()
+		c.JSON(status, gin.H{"error": msg})
 		return
 	}
 	if _, err = tx.Exec("UPDATE ordenes SET estado = 'Pagada', metodo_pago = ?, comision = ?, propina = ?, total = ? WHERE id = ?",
@@ -778,11 +1033,11 @@ func procesarImpresion(ordenID string, metodoPago string, total float64, propina
 	}
 
 	rows, err := db.Query(`
-		SELECT p.nombre, od.precio_unitario, SUM(od.cantidad)
+		SELECT p.nombre, COALESCE(p.categoria, ''), od.precio_unitario, SUM(od.cantidad)
 		FROM orden_detalles od
 		JOIN productos p ON od.producto_id = p.id
 		WHERE od.orden_id = ?
-		GROUP BY p.id, p.nombre, od.precio_unitario ORDER BY MIN(od.id)`, ordenID)
+		GROUP BY p.id, p.nombre, p.categoria, od.precio_unitario ORDER BY MIN(od.id)`, ordenID)
 	if err != nil {
 		return err
 	}
@@ -794,7 +1049,7 @@ func procesarImpresion(ordenID string, metodoPago string, total float64, propina
 	for rows.Next() {
 		var l LineaTicket
 		var precioUnit float64
-		if rows.Scan(&l.Nombre, &precioUnit, &l.Cantidad) == nil {
+		if rows.Scan(&l.Nombre, &l.Categoria, &precioUnit, &l.Cantidad) == nil {
 			if esTarjeta {
 				precioTarj := math.Ceil(precioUnit / 0.9594)
 				l.Subtotal = precioTarj * float64(l.Cantidad)

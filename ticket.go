@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -13,9 +14,94 @@ const anchoTicket = 32
 
 // LineaTicket es un renglón de la cuenta ya agrupado por producto.
 type LineaTicket struct {
-	Nombre   string
-	Cantidad int
-	Subtotal float64
+	Nombre    string
+	Categoria string
+	Cantidad  int
+	Subtotal  float64
+}
+
+// normalizarCategoria estandariza una categoría para comparaciones y ordenamiento.
+func normalizarCategoria(cat string) string {
+	s := strings.ToLower(strings.TrimSpace(cat))
+	reemplazos := strings.NewReplacer(
+		"á", "a",
+		"é", "e",
+		"í", "i",
+		"ó", "o",
+		"ú", "u",
+	)
+	return reemplazos.Replace(s)
+}
+
+// prioridadCategoria devuelve el orden de aparición en listas y tickets,
+// dejando extras y bebidas al final.
+func prioridadCategoria(cat string) int {
+	switch normalizarCategoria(cat) {
+	case "especialidades":
+		return 10
+	case "camarones":
+		return 20
+	case "filetes":
+		return 30
+	case "mojarras":
+		return 40
+	case "caldos":
+		return 50
+	case "cocteles":
+		return 60
+	case "empanadas":
+		return 70
+	case "quesadillas":
+		return 80
+	case "":
+		return 95
+	case "personalizados":
+		return 100
+	case "postres":
+		return 110
+	case "ordenes extra", "extra", "extras":
+		return 200
+	case "bebidas", "bebida":
+		return 300
+	default:
+		return 90
+	}
+}
+
+func compararCategorias(a, b string) bool {
+	pa, pb := prioridadCategoria(a), prioridadCategoria(b)
+	if pa != pb {
+		return pa < pb
+	}
+	return normalizarCategoria(a) < normalizarCategoria(b)
+}
+
+// ordenarLineasTicket agrupa las líneas del ticket por categoría manteniendo el orden interno.
+func ordenarLineasTicket(lineas []LineaTicket) {
+	sort.SliceStable(lineas, func(i, j int) bool {
+		return compararCategorias(lineas[i].Categoria, lineas[j].Categoria)
+	})
+}
+
+// ordenarItemsOrden agrupa los ítems de una orden con el mismo criterio que el ticket.
+func ordenarItemsOrden(items []ItemOrden) {
+	sort.SliceStable(items, func(i, j int) bool {
+		return compararCategorias(items[i].Categoria, items[j].Categoria)
+	})
+}
+
+// formatearEncabezadoCategoria genera un título de categoría dentro del ancho del ticket.
+func formatearEncabezadoCategoria(categoria string) string {
+	upper := strings.ToUpper(strings.TrimSpace(categoria))
+	const (
+		prefijo = "-- "
+		sufijo  = " --"
+		maxCat  = anchoTicket - 6
+	)
+	if r := []rune(upper); len(r) > maxCat {
+		upper = strings.TrimSpace(string(r[:maxCat]))
+	}
+	return prefijo + upper + sufijo
 }
 
 // padDer rellena con espacios a la derecha hasta n caracteres (cuenta letras, no bytes).
@@ -96,7 +182,17 @@ func formatearTicket(ordenID string, mesa int, tipo string, clienteNombre string
 	izq(padDer("CANT", colCant) + padDer("PRODUCTO", colNombre) + padIzq("IMPORTE", colPrecio))
 	izq(sep)
 
-	for _, l := range lineas {
+	ordenadas := append([]LineaTicket(nil), lineas...)
+	ordenarLineasTicket(ordenadas)
+
+	categoriaActual := ""
+	for _, l := range ordenadas {
+		catTrim := strings.TrimSpace(l.Categoria)
+		catNorm := normalizarCategoria(catTrim)
+		if catTrim != "" && catNorm != categoriaActual {
+			sb.WriteString("{left}{b}" + formatearEncabezadoCategoria(catTrim) + "{/b}{/left}{br}")
+			categoriaActual = catNorm
+		}
 		partes := partirTexto(l.Nombre, colNombre)
 		if len(partes) == 0 {
 			partes = []string{""}
