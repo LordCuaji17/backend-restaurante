@@ -72,6 +72,7 @@ CREATE TABLE `ordenes` (
   `metodo_pago` varchar(20) DEFAULT NULL,
   `comision` decimal(10,2) DEFAULT 0.00,
   `propina` decimal(10,2) DEFAULT 0.00,
+  `es_prueba` tinyint(1) DEFAULT 0,
   PRIMARY KEY (`id`),
   KEY `mesa_id` (`mesa_id`),
   CONSTRAINT `ordenes_ibfk_1` FOREIGN KEY (`mesa_id`) REFERENCES `mesas` (`id`)

@@ -160,3 +160,33 @@ func TestAdminLoginYMiddleware(t *testing.T) {
 		t.Fatalf("se esperaba 200 con token válido, fue %d: %s", wAuth.Code, wAuth.Body.String())
 	}
 }
+
+func TestAdminReiniciarHistorialAuth(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("ADMIN_USER", "jefe")
+	t.Setenv("ADMIN_PASS", "secreto99")
+	t.Setenv("ADMIN_TOKEN_SECRET", "clave-hmac-test")
+
+	r := gin.New()
+	r.POST("/api/admin/reiniciar-historial", requerirAdmin(), adminReiniciarHistorial)
+
+	// Sin token -> 401
+	reqSinToken := httptest.NewRequest(http.MethodPost, "/api/admin/reiniciar-historial", bytes.NewBufferString(`{"password":"secreto99"}`))
+	reqSinToken.Header.Set("Content-Type", "application/json")
+	wSinToken := httptest.NewRecorder()
+	r.ServeHTTP(wSinToken, reqSinToken)
+	if wSinToken.Code != http.StatusUnauthorized {
+		t.Fatalf("se esperaba 401 sin token, fue %d", wSinToken.Code)
+	}
+
+	// Token válido pero contraseña incorrecta -> 401
+	token := generarTokenAdmin("jefe", time.Now())
+	reqMalaPass := httptest.NewRequest(http.MethodPost, "/api/admin/reiniciar-historial", bytes.NewBufferString(`{"password":"incorrecta"}`))
+	reqMalaPass.Header.Set("Content-Type", "application/json")
+	reqMalaPass.Header.Set("Authorization", "Bearer "+token)
+	wMalaPass := httptest.NewRecorder()
+	r.ServeHTTP(wMalaPass, reqMalaPass)
+	if wMalaPass.Code != http.StatusUnauthorized {
+		t.Fatalf("se esperaba 401 con contraseña incorrecta, fue %d: %s", wMalaPass.Code, wMalaPass.Body.String())
+	}
+}

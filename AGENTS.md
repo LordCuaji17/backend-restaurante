@@ -67,6 +67,8 @@ Este archivo proporciona el contexto completo del ecosistema **Mariscos El Rinco
 | `POST` | `/api/admin/productos` | Crea un platillo nuevo en `productos`. |
 | `PUT` | `/api/admin/productos/:id` | Actualiza nombre, precio, categoría y estado de un platillo. |
 | `PATCH` | `/api/admin/productos/:id/estado` | Activa o desactiva un platillo sin eliminarlo. |
+| `POST` | `/api/admin/limpiar-pruebas` | Elimina todas las órdenes marcadas con `es_prueba = 1` y libera sus mesas. |
+| `POST` | `/api/admin/reiniciar-historial` | Reinicia el histórico de ventas en `$0.00` validando `ADMIN_PASS`. |
 
 ---
 

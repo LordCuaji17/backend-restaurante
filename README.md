@@ -36,6 +36,7 @@ El pago en efectivo no cambia: se registra e imprime de inmediato.
   - `POST /api/admin/login`: Autenticación fija configurable con `ADMIN_USER` / `ADMIN_PASS` (default `admin` / `rinconcito2026`), devuelve token HMAC con duración de 24 h.
   - `GET /api/admin/reporte`: Histórico de ventas por `periodo` (`dia`, `semana`, `mes`, `rango`, `todo`) con totales en Efectivo, Tarjeta, Comedor, Para Llevar, propinas, más vendidos y listado de órdenes.
   - `GET /api/admin/productos`, `POST /api/admin/productos`, `PUT /api/admin/productos/:id`, `PATCH /api/admin/productos/:id/estado`: Administración del catálogo (crear, editar y activar/desactivar platillos).
+  - **Modo Pruebas y reinicio de histórico:** Las órdenes marcadas con `es_prueba: true` no entran al histórico real ni cobran tarjeta en la terminal Point Smart. Además incluye `POST /api/admin/limpiar-pruebas` y `POST /api/admin/reiniciar-historial` (con confirmación de contraseña) para dejar las ventas en `$0.00`.
 
 ## 📍 Ubicaciones locales y contexto completo
 - **Backend Go:** `/home/lordcuaji17/Documents/backend-restaurante`

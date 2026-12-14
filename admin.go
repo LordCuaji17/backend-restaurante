@@ -35,6 +35,11 @@ type AdminEstadoProductoRequest struct {
 	Activo *bool `json:"activo" binding:"required"`
 }
 
+type ReiniciarHistorialRequest struct {
+	Password        string `json:"password" binding:"required"`
+	IncluirAbiertas bool   `json:"incluir_abiertas"`
+}
+
 type ResumenMetodoPago struct {
 	Cantidad int     `json:"cantidad"`
 	Total    float64 `json:"total"`
@@ -73,6 +78,7 @@ type ReporteVentasResponse struct {
 	TotalAjusteTarjeta float64              `json:"total_ajuste_tarjeta"`
 	OrdenesPagadas     int                  `json:"ordenes_pagadas"`
 	OrdenesCanceladas  int                  `json:"ordenes_canceladas"`
+	OrdenesPrueba      int                  `json:"ordenes_prueba"`
 	TicketPromedio     float64              `json:"ticket_promedio"`
 	Efectivo           ResumenMetodoPago    `json:"efectivo"`
 	Tarjeta            ResumenMetodoPago    `json:"tarjeta"`
@@ -321,7 +327,8 @@ func adminGetReporte(c *gin.Context) {
 		FROM ordenes o
 		LEFT JOIN mesas m ON o.mesa_id = m.id
 		LEFT JOIN orden_detalles od ON o.id = od.orden_id
-		WHERE o.estado IN ('Pagada', 'Cancelada')` + filtroSQL + `
+		WHERE o.estado IN ('Pagada', 'Cancelada')
+		  AND COALESCE(o.es_prueba, 0) = 0` + filtroSQL + `
 		GROUP BY o.id, o.tipo, m.numero_mesa, o.cliente_nombre, o.estado, o.metodo_pago,
 		         o.total, o.comision, o.propina, o.fecha_creacion
 		ORDER BY o.id DESC`
@@ -390,7 +397,8 @@ func adminGetReporte(c *gin.Context) {
 		FROM orden_detalles od
 		JOIN ordenes o ON od.orden_id = o.id
 		JOIN productos p ON od.producto_id = p.id
-		WHERE o.estado = 'Pagada'` + filtroSQL + `
+		WHERE o.estado = 'Pagada'
+		  AND COALESCE(o.es_prueba, 0) = 0` + filtroSQL + `
 		GROUP BY p.id, p.nombre, p.categoria
 		ORDER BY SUM(od.cantidad) DESC, SUM(od.subtotal) DESC
 		LIMIT 15`
@@ -405,6 +413,8 @@ func adminGetReporte(c *gin.Context) {
 			}
 		}
 	}
+
+	db.QueryRow("SELECT COUNT(*) FROM ordenes WHERE COALESCE(es_prueba, 0) = 1").Scan(&rep.OrdenesPrueba)
 
 	c.JSON(http.StatusOK, rep)
 }
@@ -553,5 +563,126 @@ func adminCambiarEstadoProducto(c *gin.Context) {
 		"id":      id,
 		"activo":  *req.Activo,
 		"mensaje": "Estado actualizado",
+	})
+}
+
+func liberarMesasSinOrdenesAbiertas(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+		UPDATE mesas m
+		SET m.estado = 'Libre'
+		WHERE m.estado = 'Ocupada'
+		  AND NOT EXISTS (
+			SELECT 1 FROM ordenes o
+			WHERE o.mesa_id = m.id AND o.estado NOT IN ('Pagada', 'Cancelada')
+		  )`)
+	return err
+}
+
+func adminLimpiarPruebas(c *gin.Context) {
+	tx, err := db.Begin()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error interno"})
+		return
+	}
+
+	if _, err := tx.Exec("DELETE FROM orden_detalles WHERE orden_id IN (SELECT id FROM ordenes WHERE COALESCE(es_prueba, 0) = 1)"); err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron eliminar los detalles de prueba"})
+		return
+	}
+
+	res, err := tx.Exec("DELETE FROM ordenes WHERE COALESCE(es_prueba, 0) = 1")
+	if err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron eliminar las órdenes de prueba"})
+		return
+	}
+	eliminadas, _ := res.RowsAffected()
+
+	if err := liberarMesasSinOrdenesAbiertas(tx); err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron liberar las mesas"})
+		return
+	}
+
+	if err := tx.Commit(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo confirmar la limpieza"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"mensaje":    "Órdenes de prueba eliminadas",
+		"eliminadas": eliminadas,
+	})
+}
+
+func adminReiniciarHistorial(c *gin.Context) {
+	var req ReiniciarHistorialRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Debes ingresar la contraseña de administrador"})
+		return
+	}
+
+	_, passEsperada := credencialesAdmin()
+	if subtle.ConstantTimeCompare([]byte(req.Password), []byte(passEsperada)) != 1 {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Contraseña de administrador incorrecta"})
+		return
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error interno"})
+		return
+	}
+
+	var eliminadas int64
+	if req.IncluirAbiertas {
+		if _, err := tx.Exec("DELETE FROM orden_detalles"); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron eliminar los detalles"})
+			return
+		}
+		res, err := tx.Exec("DELETE FROM ordenes")
+		if err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron eliminar las órdenes"})
+			return
+		}
+		eliminadas, _ = res.RowsAffected()
+
+		if _, err := tx.Exec("UPDATE mesas SET estado = 'Libre'"); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron liberar las mesas"})
+			return
+		}
+	} else {
+		if _, err := tx.Exec("DELETE FROM orden_detalles WHERE orden_id IN (SELECT id FROM ordenes WHERE estado IN ('Pagada', 'Cancelada') OR COALESCE(es_prueba, 0) = 1)"); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron eliminar los detalles del histórico"})
+			return
+		}
+		res, err := tx.Exec("DELETE FROM ordenes WHERE estado IN ('Pagada', 'Cancelada') OR COALESCE(es_prueba, 0) = 1")
+		if err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo reiniciar el histórico"})
+			return
+		}
+		eliminadas, _ = res.RowsAffected()
+
+		if err := liberarMesasSinOrdenesAbiertas(tx); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron liberar las mesas"})
+			return
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo confirmar el reinicio"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"mensaje":    "Histórico reiniciado en $0.00",
+		"eliminadas": eliminadas,
 	})
 }

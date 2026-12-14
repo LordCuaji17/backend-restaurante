@@ -37,6 +37,7 @@ type NuevaOrdenRequest struct {
 	MesaID        int    `json:"mesa_id"`
 	ClienteNombre string `json:"cliente_nombre"`
 	Tipo          string `json:"tipo"` // "Comedor" o "Para Llevar"
+	EsPrueba      bool   `json:"es_prueba"`
 }
 
 type AgregarProductoRequest struct {
@@ -80,6 +81,7 @@ type OrdenParaLlevar struct {
 	Total         float64 `json:"total"`
 	Hora          string  `json:"hora"`
 	CantidadItems int     `json:"cantidad_items"`
+	EsPrueba      bool    `json:"es_prueba"`
 }
 
 type OrdenResponse struct {
@@ -90,6 +92,7 @@ type OrdenResponse struct {
 	ClienteNombre string      `json:"cliente_nombre"`
 	Estado        string      `json:"estado"`
 	Total         float64     `json:"total"`
+	EsPrueba      bool        `json:"es_prueba"`
 	Items         []ItemOrden `json:"items"`
 }
 
@@ -142,6 +145,8 @@ func main() {
 		admin.POST("/productos", adminCrearProducto)
 		admin.PUT("/productos/:id", adminActualizarProducto)
 		admin.PATCH("/productos/:id/estado", adminCambiarEstadoProducto)
+		admin.POST("/limpiar-pruebas", adminLimpiarPruebas)
+		admin.POST("/reiniciar-historial", adminReiniciarHistorial)
 	}
 
 	port := os.Getenv("PORT")
@@ -167,6 +172,23 @@ func asegurarEsquema(db *sql.DB) {
 	if !strings.Contains(strings.ToLower(columnType), "cancelada") {
 		if _, err := db.Exec("ALTER TABLE ordenes MODIFY COLUMN estado ENUM('Abierta','Impresa','Pagada','Cancelada') DEFAULT 'Abierta'"); err != nil {
 			log.Printf("Aviso: no se pudo actualizar ordenes.estado con 'Cancelada': %v", err)
+		}
+	}
+
+	var tieneEsPrueba int
+	err = db.QueryRow(`
+		SELECT COUNT(*)
+		FROM INFORMATION_SCHEMA.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE()
+		  AND TABLE_NAME = 'ordenes'
+		  AND COLUMN_NAME = 'es_prueba'`).Scan(&tieneEsPrueba)
+	if err != nil {
+		log.Printf("Aviso: no se pudo verificar la columna ordenes.es_prueba: %v", err)
+		return
+	}
+	if tieneEsPrueba == 0 {
+		if _, err := db.Exec("ALTER TABLE ordenes ADD COLUMN es_prueba TINYINT(1) NOT NULL DEFAULT 0"); err != nil {
+			log.Printf("Aviso: no se pudo agregar ordenes.es_prueba: %v", err)
 		}
 	}
 }
@@ -287,7 +309,7 @@ func crearOrden(c *gin.Context) {
 
 	var ordenID int64
 	if req.Tipo == "Para Llevar" {
-		res, err := tx.Exec("INSERT INTO ordenes (mesa_id, cliente_nombre, tipo, estado, total) VALUES (NULL, ?, 'Para Llevar', 'Abierta', 0.00)", req.ClienteNombre)
+		res, err := tx.Exec("INSERT INTO ordenes (mesa_id, cliente_nombre, tipo, estado, total, es_prueba) VALUES (NULL, ?, 'Para Llevar', 'Abierta', 0.00, ?)", req.ClienteNombre, req.EsPrueba)
 		if err != nil {
 			tx.Rollback()
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo crear la orden para llevar"})
@@ -295,7 +317,7 @@ func crearOrden(c *gin.Context) {
 		}
 		ordenID, _ = res.LastInsertId()
 	} else {
-		res, err := tx.Exec("INSERT INTO ordenes (mesa_id, cliente_nombre, tipo, estado, total) VALUES (?, ?, 'Comedor', 'Abierta', 0.00)", req.MesaID, req.ClienteNombre)
+		res, err := tx.Exec("INSERT INTO ordenes (mesa_id, cliente_nombre, tipo, estado, total, es_prueba) VALUES (?, ?, 'Comedor', 'Abierta', 0.00, ?)", req.MesaID, req.ClienteNombre, req.EsPrueba)
 		if err != nil {
 			tx.Rollback()
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo crear la orden"})
@@ -319,6 +341,7 @@ func crearOrden(c *gin.Context) {
 		"mesa_id":        req.MesaID,
 		"tipo":           req.Tipo,
 		"cliente_nombre": req.ClienteNombre,
+		"es_prueba":      req.EsPrueba,
 	})
 }
 
@@ -326,11 +349,12 @@ func getOrdenesParaLlevar(c *gin.Context) {
 	rows, err := db.Query(`
 		SELECT o.id, COALESCE(o.cliente_nombre, ''), o.total,
 		       DATE_FORMAT(o.fecha_creacion, '%H:%i'),
-		       COALESCE(SUM(od.cantidad), 0)
+		       COALESCE(SUM(od.cantidad), 0),
+		       COALESCE(o.es_prueba, 0)
 		FROM ordenes o
 		LEFT JOIN orden_detalles od ON o.id = od.orden_id
 		WHERE o.tipo = 'Para Llevar' AND o.estado NOT IN ('Pagada', 'Cancelada')
-		GROUP BY o.id, o.cliente_nombre, o.total, o.fecha_creacion
+		GROUP BY o.id, o.cliente_nombre, o.total, o.fecha_creacion, o.es_prueba
 		ORDER BY o.id DESC`)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al consultar pedidos para llevar"})
@@ -341,7 +365,7 @@ func getOrdenesParaLlevar(c *gin.Context) {
 	var lista []OrdenParaLlevar
 	for rows.Next() {
 		var o OrdenParaLlevar
-		if err := rows.Scan(&o.ID, &o.ClienteNombre, &o.Total, &o.Hora, &o.CantidadItems); err == nil {
+		if err := rows.Scan(&o.ID, &o.ClienteNombre, &o.Total, &o.Hora, &o.CantidadItems, &o.EsPrueba); err == nil {
 			lista = append(lista, o)
 		}
 	}
@@ -747,10 +771,10 @@ func cargarOrden(ordenID int) (OrdenResponse, error) {
 	var clienteNombre sql.NullString
 	var tipo sql.NullString
 	err := db.QueryRow(`
-		SELECT o.estado, o.total, o.mesa_id, m.numero_mesa, o.cliente_nombre, o.tipo
+		SELECT o.estado, o.total, o.mesa_id, m.numero_mesa, o.cliente_nombre, o.tipo, COALESCE(o.es_prueba, 0)
 		FROM ordenes o
 		LEFT JOIN mesas m ON o.mesa_id = m.id
-		WHERE o.id = ?`, ordenID).Scan(&o.Estado, &o.Total, &mesaID, &numeroMesa, &clienteNombre, &tipo)
+		WHERE o.id = ?`, ordenID).Scan(&o.Estado, &o.Total, &mesaID, &numeroMesa, &clienteNombre, &tipo, &o.EsPrueba)
 	if err != nil {
 		return o, err
 	}
@@ -799,7 +823,8 @@ func pagarOrden(c *gin.Context) {
 	var mesaID sql.NullInt64
 	var subtotal float64
 	var estado string
-	if err := db.QueryRow("SELECT mesa_id, total, estado FROM ordenes WHERE id = ?", ordenID).Scan(&mesaID, &subtotal, &estado); err != nil {
+	var esPrueba bool
+	if err := db.QueryRow("SELECT mesa_id, total, estado, COALESCE(es_prueba, 0) FROM ordenes WHERE id = ?", ordenID).Scan(&mesaID, &subtotal, &estado, &esPrueba); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "La orden no existe"})
 		return
 	}
@@ -845,9 +870,9 @@ func pagarOrden(c *gin.Context) {
 	}
 	totalFinal += propina
 
-	// Con tarjeta: primero se cobra en la terminal y se espera la aprobación.
-	// Si no se aprueba, la orden sigue abierta y no se imprime ningún ticket.
-	if req.MetodoPago == "Tarjeta" {
+	// Con tarjeta real: primero se cobra en la terminal y se espera la aprobación.
+	// En órdenes de prueba se omite el cobro real en Point Smart.
+	if req.MetodoPago == "Tarjeta" && !esPrueba {
 		if err := cobrarEnTerminal(ordenID, totalFinal); err != nil {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
@@ -893,6 +918,7 @@ func pagarOrden(c *gin.Context) {
 		"comision":     comision,
 		"propina":      propina,
 		"total":        totalFinal,
+		"es_prueba":    esPrueba,
 		"ticket_error": ticketErr,
 	})
 }
