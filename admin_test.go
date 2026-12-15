@@ -245,3 +245,53 @@ func TestCalculoFinancieroReporte(t *testing.T) {
 	assertCerca(t, "rep2.TotalPropinas", rep2.TotalPropinas, 20.00)
 	assertCerca(t, "rep2.IngresoNetoNegocio", rep2.IngresoNetoNegocio, 401.66)
 }
+
+func TestCalculoFinancieroReporteMixto(t *testing.T) {
+	rep := ReporteVentasResponse{}
+	// Orden mixta: subtotal menú $500 -> $300 tarjeta + $30 propina = $330 tarjeta; $200 efectivo -> $192 (desc $8); total $522
+	oMixto := OrdenHistorico{
+		ID:           10,
+		Tipo:         "Comedor",
+		Estado:       "Pagada",
+		MetodoPago:   "Mixto",
+		SubtotalMenu: 500,
+		Total:        522,
+		Propina:      30,
+		PagoEfectivo: 192,
+		PagoTarjeta:  330,
+	}
+	// Orden histórica sin columnas pago_efectivo/pago_tarjeta (0, 0) en Efectivo
+	oHist := OrdenHistorico{
+		ID:           11,
+		Tipo:         "Para Llevar",
+		Estado:       "Pagada",
+		MetodoPago:   "Efectivo",
+		SubtotalMenu: 100,
+		Total:        96,
+	}
+
+	acumularOrdenEnReporte(&rep, &oMixto)
+	acumularOrdenEnReporte(&rep, &oHist)
+	finalizarCalculosReporte(&rep)
+
+	// Comisión 4.06% solo sobre los $330 de tarjeta = $13.40
+	assertCerca(t, "oMixto.ComisionTerminal", oMixto.ComisionTerminal, 13.40)
+	assertCerca(t, "oMixto.DescuentoEfectivo", oMixto.DescuentoEfectivo, 8.00)
+	assertCerca(t, "oMixto.IngresoNeto", oMixto.IngresoNeto, 508.60)
+
+	assertCerca(t, "oHist.PagoEfectivo", oHist.PagoEfectivo, 96.00)
+	assertCerca(t, "oHist.PagoTarjeta", oHist.PagoTarjeta, 0.00)
+	assertCerca(t, "oHist.DescuentoEfectivo", oHist.DescuentoEfectivo, 4.00)
+
+	if rep.Efectivo.Cantidad != 2 || rep.Tarjeta.Cantidad != 1 {
+		t.Fatalf("conteos esperados efec=2 tarj=1, obtuvo efec=%d tarj=%d", rep.Efectivo.Cantidad, rep.Tarjeta.Cantidad)
+	}
+	assertCerca(t, "rep.Efectivo.Total", rep.Efectivo.Total, 288.00)
+	assertCerca(t, "rep.Tarjeta.Total", rep.Tarjeta.Total, 330.00)
+	assertCerca(t, "rep.TotalComisionTerminal", rep.TotalComisionTerminal, 13.40)
+	assertCerca(t, "rep.TarjetaNeto", rep.TarjetaNeto, 316.60)
+	assertCerca(t, "rep.TotalDescuentoEfectivo", rep.TotalDescuentoEfectivo, 12.00)
+	assertCerca(t, "rep.TotalVendido", rep.TotalVendido, 618.00)
+	assertCerca(t, "rep.IngresoNetoTotal", rep.IngresoNetoTotal, 604.60)
+	assertCerca(t, "rep.IngresoNetoNegocio", rep.IngresoNetoNegocio, 574.60)
+}

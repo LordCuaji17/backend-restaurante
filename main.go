@@ -40,8 +40,9 @@ type NuevaOrdenRequest struct {
 }
 
 type AgregarProductoRequest struct {
-	ProductoID int `json:"producto_id" binding:"required"`
-	Cantidad   int `json:"cantidad" binding:"required,min=1"`
+	ProductoID int    `json:"producto_id" binding:"required"`
+	Cantidad   int    `json:"cantidad" binding:"required,min=1"`
+	Notas      string `json:"notas"`
 }
 
 type AgregarProductosLoteRequest struct {
@@ -53,23 +54,33 @@ type AgregarPersonalizadoRequest struct {
 	Precio      float64 `json:"precio" binding:"required"`
 	Cantidad    int     `json:"cantidad"`
 	GuardarMenu bool    `json:"guardar_menu"`
+	Notas       string  `json:"notas"`
+}
+
+type ActualizarNotaDetalleRequest struct {
+	Notas string `json:"notas"`
 }
 
 type PagarOrdenRequest struct {
-	MetodoPago string  `json:"metodo_pago" binding:"required"` // "Efectivo" o "Tarjeta"
-	Imprimir   bool    `json:"imprimir"`
-	Propina    float64 `json:"propina"`
+	MetodoPago   string  `json:"metodo_pago" binding:"required"` // "Efectivo", "Tarjeta" o "Mixto"
+	Imprimir     bool    `json:"imprimir"`
+	Propina      float64 `json:"propina"`
+	MontoTarjeta float64 `json:"monto_tarjeta"`
 }
 
 type QuitarProductoRequest struct {
-	ProductoID int `json:"producto_id" binding:"required"`
-	Cantidad   int `json:"cantidad"`
+	ProductoID int    `json:"producto_id"`
+	Cantidad   int    `json:"cantidad"`
+	DetalleID  int    `json:"detalle_id"`
+	Notas      string `json:"notas"`
 }
 
 type ItemOrden struct {
+	DetalleID  int     `json:"detalle_id"`
 	ProductoID int     `json:"producto_id"`
 	Nombre     string  `json:"nombre"`
 	Categoria  string  `json:"categoria"`
+	Notas      string  `json:"notas"`
 	Cantidad   int     `json:"cantidad"`
 	Subtotal   float64 `json:"subtotal"`
 }
@@ -129,12 +140,16 @@ func main() {
 	router.POST("/api/ordenes/:id/agregar-lote", agregarProductosLote)
 	router.POST("/api/ordenes/:id/quitar", quitarProducto)
 	router.POST("/api/ordenes/:id/agregar-personalizado", agregarProductoPersonalizado)
+	router.PATCH("/api/ordenes/:id/detalles/:detalle_id/nota", actualizarNotaDetalle)
 	router.POST("/api/ordenes/:id/cancelar", cancelarOrden)
 	router.POST("/api/ordenes/:id/precuenta", imprimirPrecuenta)
 	router.POST("/api/ordenes/:id/reabrir", reabrirOrden)
 	router.POST("/api/ordenes/:id/imprimir", imprimirTicket)
 	router.GET("/api/turno/actual", getTurnoActual)
 	router.POST("/api/turno/cerrar", cerrarDia)
+	router.GET("/api/turno/cortes", getCortesAnteriores)
+	router.GET("/api/turno/cortes/:id", getDetalleCorte)
+	router.POST("/api/turno/cortes/:id/imprimir", reimprimirCorte)
 	router.GET("/api/mesas/:id/orden", getOrdenAbierta)
 	router.GET("/api/ordenes/:id", getOrden)
 	router.POST("/api/ordenes/:id/pagar", pagarOrden)
@@ -159,7 +174,28 @@ func main() {
 	router.Run("0.0.0.0:" + port)
 }
 
-// asegurarEsquema actualiza ordenes.estado en bases existentes para permitir 'Cancelada'.
+// asegurarColumna agrega una columna si no existe aún en la tabla indicada.
+func asegurarColumna(db *sql.DB, tabla, columna, definicion string) {
+	var existe int
+	err := db.QueryRow(`
+		SELECT COUNT(*)
+		FROM INFORMATION_SCHEMA.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE()
+		  AND TABLE_NAME = ?
+		  AND COLUMN_NAME = ?`, tabla, columna).Scan(&existe)
+	if err != nil {
+		log.Printf("Aviso: no se pudo verificar la columna %s.%s: %v", tabla, columna, err)
+		return
+	}
+	if existe == 0 {
+		query := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", tabla, columna, definicion)
+		if _, err := db.Exec(query); err != nil {
+			log.Printf("Aviso: no se pudo agregar %s.%s: %v", tabla, columna, err)
+		}
+	}
+}
+
+// asegurarEsquema actualiza ordenes y orden_detalles en bases existentes de forma idempotente.
 func asegurarEsquema(db *sql.DB) {
 	var columnType string
 	err := db.QueryRow(`
@@ -170,30 +206,13 @@ func asegurarEsquema(db *sql.DB) {
 		  AND COLUMN_NAME = 'estado'`).Scan(&columnType)
 	if err != nil {
 		log.Printf("Aviso: no se pudo verificar el esquema de ordenes.estado: %v", err)
-		return
-	}
-	if !strings.Contains(strings.ToLower(columnType), "cancelada") {
+	} else if !strings.Contains(strings.ToLower(columnType), "cancelada") {
 		if _, err := db.Exec("ALTER TABLE ordenes MODIFY COLUMN estado ENUM('Abierta','Impresa','Pagada','Cancelada') DEFAULT 'Abierta'"); err != nil {
 			log.Printf("Aviso: no se pudo actualizar ordenes.estado con 'Cancelada': %v", err)
 		}
 	}
 
-	var tieneEsPrueba int
-	err = db.QueryRow(`
-		SELECT COUNT(*)
-		FROM INFORMATION_SCHEMA.COLUMNS
-		WHERE TABLE_SCHEMA = DATABASE()
-		  AND TABLE_NAME = 'ordenes'
-		  AND COLUMN_NAME = 'es_prueba'`).Scan(&tieneEsPrueba)
-	if err != nil {
-		log.Printf("Aviso: no se pudo verificar la columna ordenes.es_prueba: %v", err)
-		return
-	}
-	if tieneEsPrueba == 0 {
-		if _, err := db.Exec("ALTER TABLE ordenes ADD COLUMN es_prueba TINYINT(1) NOT NULL DEFAULT 0"); err != nil {
-			log.Printf("Aviso: no se pudo agregar ordenes.es_prueba: %v", err)
-		}
-	}
+	asegurarColumna(db, "ordenes", "es_prueba", "TINYINT(1) NOT NULL DEFAULT 0")
 
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS cortes_dia (
@@ -209,18 +228,10 @@ func asegurarEsquema(db *sql.DB) {
 		log.Printf("Aviso: no se pudo verificar tabla cortes_dia: %v", err)
 	}
 
-	var tieneCorteID int
-	err = db.QueryRow(`
-		SELECT COUNT(*)
-		FROM INFORMATION_SCHEMA.COLUMNS
-		WHERE TABLE_SCHEMA = DATABASE()
-		  AND TABLE_NAME = 'ordenes'
-		  AND COLUMN_NAME = 'corte_id'`).Scan(&tieneCorteID)
-	if err == nil && tieneCorteID == 0 {
-		if _, err := db.Exec("ALTER TABLE ordenes ADD COLUMN corte_id INT DEFAULT NULL"); err != nil {
-			log.Printf("Aviso: no se pudo agregar ordenes.corte_id: %v", err)
-		}
-	}
+	asegurarColumna(db, "ordenes", "corte_id", "INT DEFAULT NULL")
+	asegurarColumna(db, "orden_detalles", "notas", "VARCHAR(200) NOT NULL DEFAULT ''")
+	asegurarColumna(db, "ordenes", "pago_efectivo", "DECIMAL(10,2) NOT NULL DEFAULT 0.00")
+	asegurarColumna(db, "ordenes", "pago_tarjeta", "DECIMAL(10,2) NOT NULL DEFAULT 0.00")
 
 	aplicarMigracionMenuEditorial2026(db)
 }
@@ -245,33 +256,40 @@ func verificarOrdenAbierta(tx *sql.Tx, ordenID string) (int, string) {
 	}
 }
 
-// registrarDetalleOrden suma o inserta un producto dentro de orden_detalles.
-func registrarDetalleOrden(tx *sql.Tx, ordenID string, productoID int64, cantidad int, precioUnitario, subtotal float64) error {
+// registrarDetalleOrden suma o inserta un producto (agrupado por nota) dentro de orden_detalles.
+func registrarDetalleOrden(tx *sql.Tx, ordenID string, productoID int64, cantidad int, precioUnitario, subtotal float64, notas string) error {
+	notaLimpia := normalizarNota(notas)
 	var detalleID int
-	err := tx.QueryRow("SELECT id FROM orden_detalles WHERE orden_id = ? AND producto_id = ? LIMIT 1 FOR UPDATE",
-		ordenID, productoID).Scan(&detalleID)
+	err := tx.QueryRow("SELECT id FROM orden_detalles WHERE orden_id = ? AND producto_id = ? AND COALESCE(notas, '') = ? LIMIT 1 FOR UPDATE",
+		ordenID, productoID, notaLimpia).Scan(&detalleID)
 	if err == nil {
 		_, err = tx.Exec("UPDATE orden_detalles SET cantidad = cantidad + ?, subtotal = subtotal + ? WHERE id = ?",
 			cantidad, subtotal, detalleID)
 		return err
 	}
 	if err == sql.ErrNoRows {
-		_, err = tx.Exec("INSERT INTO orden_detalles (orden_id, producto_id, cantidad, precio_unitario, subtotal) VALUES (?, ?, ?, ?, ?)",
-			ordenID, productoID, cantidad, precioUnitario, subtotal)
+		_, err = tx.Exec("INSERT INTO orden_detalles (orden_id, producto_id, cantidad, precio_unitario, subtotal, notas) VALUES (?, ?, ?, ?, ?, ?)",
+			ordenID, productoID, cantidad, precioUnitario, subtotal, notaLimpia)
 		return err
 	}
 	return err
 }
 
-// consolidarItemsLote combina cantidades de productos repetidos conservando el orden inicial.
+// consolidarItemsLote combina cantidades de productos repetidos con la misma nota conservando el orden inicial.
 func consolidarItemsLote(items []AgregarProductoRequest) []AgregarProductoRequest {
-	indices := make(map[int]int, len(items))
+	type claveLote struct {
+		productoID int
+		notas      string
+	}
+	indices := make(map[claveLote]int, len(items))
 	consolidados := make([]AgregarProductoRequest, 0, len(items))
 	for _, item := range items {
-		if idx, existe := indices[item.ProductoID]; existe {
+		item.Notas = normalizarNota(item.Notas)
+		clave := claveLote{productoID: item.ProductoID, notas: item.Notas}
+		if idx, existe := indices[clave]; existe {
 			consolidados[idx].Cantidad += item.Cantidad
 		} else {
-			indices[item.ProductoID] = len(consolidados)
+			indices[clave] = len(consolidados)
 			consolidados = append(consolidados, item)
 		}
 	}
@@ -437,8 +455,8 @@ func agregarProducto(c *gin.Context) {
 		return
 	}
 
-	// Si el producto ya está en la cuenta, se suma a esa línea en vez de duplicarla
-	if err = registrarDetalleOrden(tx, ordenID, int64(req.ProductoID), req.Cantidad, precioUnitario, subtotal); err != nil {
+	// Si el producto con la misma nota ya está en la cuenta, se suma a esa línea en vez de duplicarla
+	if err = registrarDetalleOrden(tx, ordenID, int64(req.ProductoID), req.Cantidad, precioUnitario, subtotal, req.Notas); err != nil {
 		tx.Rollback()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo registrar el platillo"})
 		return
@@ -507,7 +525,7 @@ func agregarProductosLote(c *gin.Context) {
 		}
 
 		subtotalItem := precioUnitario * float64(item.Cantidad)
-		if err := registrarDetalleOrden(tx, ordenIDStr, int64(item.ProductoID), item.Cantidad, precioUnitario, subtotalItem); err != nil {
+		if err := registrarDetalleOrden(tx, ordenIDStr, int64(item.ProductoID), item.Cantidad, precioUnitario, subtotalItem, item.Notas); err != nil {
 			tx.Rollback()
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron registrar los platillos"})
 			return
@@ -548,6 +566,10 @@ func quitarProducto(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Faltan datos del producto a quitar"})
 		return
 	}
+	if req.DetalleID <= 0 && req.ProductoID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Debes indicar detalle_id o producto_id"})
+		return
+	}
 
 	cant := req.Cantidad
 	if cant <= 0 {
@@ -569,8 +591,18 @@ func quitarProducto(c *gin.Context) {
 	var detalleID int
 	var cantidadActual int
 	var precioUnitario float64
-	err = tx.QueryRow("SELECT id, cantidad, precio_unitario FROM orden_detalles WHERE orden_id = ? AND producto_id = ? LIMIT 1 FOR UPDATE",
-		ordenID, req.ProductoID).Scan(&detalleID, &cantidadActual, &precioUnitario)
+	notaReq := normalizarNota(req.Notas)
+	switch {
+	case req.DetalleID > 0:
+		err = tx.QueryRow("SELECT id, cantidad, precio_unitario FROM orden_detalles WHERE id = ? AND orden_id = ? LIMIT 1 FOR UPDATE",
+			req.DetalleID, ordenID).Scan(&detalleID, &cantidadActual, &precioUnitario)
+	case notaReq != "":
+		err = tx.QueryRow("SELECT id, cantidad, precio_unitario FROM orden_detalles WHERE orden_id = ? AND producto_id = ? AND COALESCE(notas, '') = ? LIMIT 1 FOR UPDATE",
+			ordenID, req.ProductoID, notaReq).Scan(&detalleID, &cantidadActual, &precioUnitario)
+	default:
+		err = tx.QueryRow("SELECT id, cantidad, precio_unitario FROM orden_detalles WHERE orden_id = ? AND producto_id = ? ORDER BY id DESC LIMIT 1 FOR UPDATE",
+			ordenID, req.ProductoID).Scan(&detalleID, &cantidadActual, &precioUnitario)
+	}
 	if err != nil {
 		tx.Rollback()
 		c.JSON(http.StatusNotFound, gin.H{"error": "El platillo no está en la orden"})
@@ -665,7 +697,7 @@ func agregarProductoPersonalizado(c *gin.Context) {
 	}
 
 	// Registrar o actualizar en orden_detalles
-	if err = registrarDetalleOrden(tx, ordenID, productoID, cantidad, req.Precio, subtotal); err != nil {
+	if err = registrarDetalleOrden(tx, ordenID, productoID, cantidad, req.Precio, subtotal, req.Notas); err != nil {
 		tx.Rollback()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo agregar a la cuenta"})
 		return
@@ -690,6 +722,97 @@ func agregarProductoPersonalizado(c *gin.Context) {
 		"cantidad":    cantidad,
 		"subtotal":    subtotal,
 	})
+}
+
+func actualizarNotaDetalle(c *gin.Context) {
+	ordenIDStr := c.Param("id")
+	ordenID, err := strconv.Atoi(ordenIDStr)
+	if err != nil || ordenID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ID de orden inválido"})
+		return
+	}
+	detalleID, err := strconv.Atoi(c.Param("detalle_id"))
+	if err != nil || detalleID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ID de detalle inválido"})
+		return
+	}
+
+	var req ActualizarNotaDetalleRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Formato de nota inválido"})
+		return
+	}
+	nuevaNota := normalizarNota(req.Notas)
+
+	tx, err := db.Begin()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error interno"})
+		return
+	}
+
+	if status, msg := verificarOrdenAbierta(tx, ordenIDStr); status != 0 {
+		tx.Rollback()
+		c.JSON(status, gin.H{"error": msg})
+		return
+	}
+
+	var productoID int64
+	var cantidad int
+	var subtotal float64
+	err = tx.QueryRow("SELECT producto_id, cantidad, subtotal FROM orden_detalles WHERE id = ? AND orden_id = ? FOR UPDATE",
+		detalleID, ordenID).Scan(&productoID, &cantidad, &subtotal)
+	if err == sql.ErrNoRows {
+		tx.Rollback()
+		c.JSON(http.StatusNotFound, gin.H{"error": "El renglón no existe en la orden"})
+		return
+	}
+	if err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al consultar el renglón"})
+		return
+	}
+
+	var destinoID int
+	err = tx.QueryRow("SELECT id FROM orden_detalles WHERE orden_id = ? AND producto_id = ? AND COALESCE(notas, '') = ? AND id != ? LIMIT 1 FOR UPDATE",
+		ordenID, productoID, nuevaNota, detalleID).Scan(&destinoID)
+	switch {
+	case err == nil:
+		if _, err := tx.Exec("UPDATE orden_detalles SET cantidad = cantidad + ?, subtotal = subtotal + ? WHERE id = ?",
+			cantidad, subtotal, destinoID); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo fusionar la nota del platillo"})
+			return
+		}
+		if _, err := tx.Exec("DELETE FROM orden_detalles WHERE id = ?", detalleID); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo actualizar el renglón"})
+			return
+		}
+	case err == sql.ErrNoRows:
+		if _, err := tx.Exec("UPDATE orden_detalles SET notas = ? WHERE id = ?", nuevaNota, detalleID); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo guardar la nota"})
+			return
+		}
+	default:
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al verificar duplicados de nota"})
+		return
+	}
+
+	if err := tx.Commit(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo confirmar la nota"})
+		return
+	}
+
+	resp := gin.H{
+		"mensaje": "Nota actualizada",
+		"notas":   nuevaNota,
+	}
+	if ordenActualizada, err := cargarOrden(ordenID); err == nil {
+		resp["orden"] = ordenActualizada
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 func cancelarOrden(c *gin.Context) {
@@ -825,17 +948,17 @@ func cargarOrden(ordenID int) (OrdenResponse, error) {
 		o.Tipo = "Comedor"
 	}
 
-	rows, err := db.Query(`SELECT p.id, p.nombre, COALESCE(p.categoria, ''), SUM(od.cantidad), SUM(od.subtotal)
+	rows, err := db.Query(`SELECT MIN(od.id), p.id, p.nombre, COALESCE(p.categoria, ''), COALESCE(od.notas, ''), SUM(od.cantidad), SUM(od.subtotal)
 		FROM orden_detalles od JOIN productos p ON od.producto_id = p.id
 		WHERE od.orden_id = ?
-		GROUP BY p.id, p.nombre, p.categoria ORDER BY MIN(od.id)`, ordenID)
+		GROUP BY p.id, p.nombre, p.categoria, COALESCE(od.notas, '') ORDER BY MIN(od.id)`, ordenID)
 	if err != nil {
 		return o, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var it ItemOrden
-		if rows.Scan(&it.ProductoID, &it.Nombre, &it.Categoria, &it.Cantidad, &it.Subtotal) == nil {
+		if rows.Scan(&it.DetalleID, &it.ProductoID, &it.Nombre, &it.Categoria, &it.Notas, &it.Cantidad, &it.Subtotal) == nil {
 			o.Items = append(o.Items, it)
 		}
 	}
@@ -872,17 +995,18 @@ func pagarOrden(c *gin.Context) {
 	// Nuevo modelo de precios:
 	// - Tarjeta: cobra el precio exacto del menú más propina opcional.
 	// - Efectivo: aplica 4% de descuento redondeado hacia abajo al peso entero.
+	// - Mixto: la parte de tarjeta conserva precio de menú (+ propina) y el resto en efectivo recibe 4% floor.
 	comision := 0.0
-	propina := req.Propina
-	if propina < 0 || !strings.EqualFold(req.MetodoPago, "Tarjeta") {
-		propina = 0
+	cobro, err := calcularCobroOrden(subtotal, req.MetodoPago, req.Propina, req.MontoTarjeta)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
-	totalFinal, descuento := calcularTotalCobro(subtotal, req.MetodoPago, propina)
 
-	// Con tarjeta real: primero se cobra en la terminal y se espera la aprobación.
+	// Si hay cobro con tarjeta real (Tarjeta o Mixto): primero se cobra en la terminal y se espera la aprobación.
 	// En órdenes de prueba se omite el cobro real en Point Smart.
-	if req.MetodoPago == "Tarjeta" && !esPrueba {
-		if err := cobrarEnTerminal(ordenID, totalFinal); err != nil {
+	if cobro.PagoTarjeta > 0 && !esPrueba {
+		if err := cobrarEnTerminal(ordenID, cobro.PagoTarjeta); err != nil {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}
@@ -899,8 +1023,8 @@ func pagarOrden(c *gin.Context) {
 		c.JSON(status, gin.H{"error": msg})
 		return
 	}
-	if _, err = tx.Exec("UPDATE ordenes SET estado = 'Pagada', metodo_pago = ?, comision = ?, propina = ?, total = ? WHERE id = ?",
-		req.MetodoPago, comision, propina, totalFinal, ordenID); err == nil {
+	if _, err = tx.Exec("UPDATE ordenes SET estado = 'Pagada', metodo_pago = ?, comision = ?, propina = ?, total = ?, pago_efectivo = ?, pago_tarjeta = ? WHERE id = ?",
+		cobro.MetodoPago, comision, cobro.Propina, cobro.TotalFinal, cobro.PagoEfectivo, cobro.PagoTarjeta, ordenID); err == nil {
 		if mesaID.Valid {
 			_, err = tx.Exec("UPDATE mesas SET estado = 'Libre' WHERE id = ?", mesaID.Int64)
 		}
@@ -915,30 +1039,31 @@ func pagarOrden(c *gin.Context) {
 	var ticketErr string
 	// Imprime el ticket térmico (con tarjeta, solo llega aquí si el pago fue aprobado)
 	if req.Imprimir {
-		if err := procesarImpresion(ordenID, req.MetodoPago, totalFinal, propina); err != nil {
+		if err := procesarImpresion(ordenID, cobro.MetodoPago, cobro.TotalFinal, cobro.Propina, cobro.PagoEfectivo, cobro.PagoTarjeta); err != nil {
 			ticketErr = err.Error()
 		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"mensaje":      "Cuenta cobrada y mesa liberada",
-		"metodo_pago":  req.MetodoPago,
-		"subtotal":     subtotal,
-		"descuento":    descuento,
-		"comision":     comision,
-		"propina":      propina,
-		"total":        totalFinal,
-		"es_prueba":    esPrueba,
-		"ticket_error": ticketErr,
+		"mensaje":       "Cuenta cobrada y mesa liberada",
+		"metodo_pago":   cobro.MetodoPago,
+		"subtotal":      subtotal,
+		"descuento":     cobro.DescuentoEfectivo,
+		"comision":      comision,
+		"propina":       cobro.Propina,
+		"pago_efectivo": cobro.PagoEfectivo,
+		"pago_tarjeta":  cobro.PagoTarjeta,
+		"total":         cobro.TotalFinal,
+		"es_prueba":     esPrueba,
+		"ticket_error":  ticketErr,
 	})
 }
 
 func imprimirTicket(c *gin.Context) {
 	ordenID := c.Param("id")
-	var total float64
+	var total, propina, pagoEfectivo, pagoTarjeta float64
 	var metodoPago sql.NullString
-	var propina float64
-	err := db.QueryRow("SELECT total, metodo_pago, COALESCE(propina, 0.0) FROM ordenes WHERE id = ?", ordenID).Scan(&total, &metodoPago, &propina)
+	err := db.QueryRow("SELECT total, metodo_pago, COALESCE(propina, 0.0), COALESCE(pago_efectivo, 0.0), COALESCE(pago_tarjeta, 0.0) FROM ordenes WHERE id = ?", ordenID).Scan(&total, &metodoPago, &propina, &pagoEfectivo, &pagoTarjeta)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "La orden no existe"})
 		return
@@ -948,7 +1073,7 @@ func imprimirTicket(c *gin.Context) {
 	if metodoPago.Valid {
 		metodo = metodoPago.String
 	}
-	if err := procesarImpresion(ordenID, metodo, total, propina); err != nil {
+	if err := procesarImpresion(ordenID, metodo, total, propina, pagoEfectivo, pagoTarjeta); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -1078,11 +1203,11 @@ func cargarDatosTicketOrden(ordenID string) (mesa int, tipoStr string, cli strin
 	}
 
 	rows, err := db.Query(`
-		SELECT p.nombre, COALESCE(p.categoria, ''), od.precio_unitario, SUM(od.cantidad)
+		SELECT p.nombre, COALESCE(p.categoria, ''), COALESCE(od.notas, ''), od.precio_unitario, SUM(od.cantidad)
 		FROM orden_detalles od
 		JOIN productos p ON od.producto_id = p.id
 		WHERE od.orden_id = ?
-		GROUP BY p.id, p.nombre, p.categoria, od.precio_unitario ORDER BY MIN(od.id)`, ordenID)
+		GROUP BY p.id, p.nombre, p.categoria, COALESCE(od.notas, ''), od.precio_unitario ORDER BY MIN(od.id)`, ordenID)
 	if err != nil {
 		return 0, "", "", nil, 0, err
 	}
@@ -1091,7 +1216,7 @@ func cargarDatosTicketOrden(ordenID string) (mesa int, tipoStr string, cli strin
 	for rows.Next() {
 		var l LineaTicket
 		var precioUnit float64
-		if rows.Scan(&l.Nombre, &l.Categoria, &precioUnit, &l.Cantidad) == nil {
+		if rows.Scan(&l.Nombre, &l.Categoria, &l.Notas, &precioUnit, &l.Cantidad) == nil {
 			l.Subtotal = precioUnit * float64(l.Cantidad)
 			totalCalculado += l.Subtotal
 			lineas = append(lineas, l)
@@ -1139,25 +1264,30 @@ func enviarImpresionPoint(referencia string, ticketText string) error {
 	return nil
 }
 
-func procesarImpresion(ordenID string, metodoPago string, total float64, propina float64) error {
+func procesarImpresion(ordenID string, metodoPago string, total float64, propina float64, pagoEfectivo float64, pagoTarjeta float64) error {
 	mesa, tipoStr, cli, lineas, totalCalculado, err := cargarDatosTicketOrden(ordenID)
 	if err != nil {
 		return err
 	}
 
+	efec, tarj := resolverMontosPagoOrden(metodoPago, total, pagoEfectivo, pagoTarjeta)
 	descuento := 0.0
 	if strings.EqualFold(metodoPago, "Tarjeta") {
 		if total <= 0 {
 			total = totalCalculado + propina
+			tarj = total
+			efec = 0
 		}
 	} else {
 		if total <= 0 {
 			total, descuento = calcularTotalCobro(totalCalculado, metodoPago, 0)
-		} else if totalCalculado > total {
-			descuento = totalCalculado - total
+			efec = total
+			tarj = 0
+		} else if totalCalculado+propina > total {
+			descuento = redondearCentavos(totalCalculado + propina - total)
 		}
 	}
 
-	ticketText := formatearTicket(ordenID, mesa, tipoStr, cli, lineas, metodoPago, total, propina, descuento, time.Now().In(zonaMexico()))
+	ticketText := formatearTicketConDesglose(ordenID, mesa, tipoStr, cli, lineas, metodoPago, total, propina, descuento, efec, tarj, time.Now().In(zonaMexico()))
 	return enviarImpresionPoint("orden-"+ordenID, ticketText)
 }

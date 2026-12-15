@@ -66,6 +66,7 @@ CREATE TABLE `orden_detalles` (
   `cantidad` int(11) NOT NULL,
   `precio_unitario` decimal(10,2) NOT NULL,
   `subtotal` decimal(10,2) NOT NULL,
+  `notas` varchar(200) NOT NULL DEFAULT '',
   PRIMARY KEY (`id`),
   KEY `orden_id` (`orden_id`),
   KEY `producto_id` (`producto_id`),
@@ -94,6 +95,8 @@ CREATE TABLE `ordenes` (
   `propina` decimal(10,2) DEFAULT 0.00,
   `es_prueba` tinyint(1) DEFAULT 0,
   `corte_id` int(11) DEFAULT NULL,
+  `pago_efectivo` decimal(10,2) NOT NULL DEFAULT 0.00,
+  `pago_tarjeta` decimal(10,2) NOT NULL DEFAULT 0.00,
   PRIMARY KEY (`id`),
   KEY `mesa_id` (`mesa_id`),
   CONSTRAINT `ordenes_ibfk_1` FOREIGN KEY (`mesa_id`) REFERENCES `mesas` (`id`)

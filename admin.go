@@ -71,6 +71,8 @@ type OrdenHistorico struct {
 	Total             float64 `json:"total"`
 	Comision          float64 `json:"comision"`
 	Propina           float64 `json:"propina"`
+	PagoEfectivo      float64 `json:"pago_efectivo"`
+	PagoTarjeta       float64 `json:"pago_tarjeta"`
 	SubtotalMenu      float64 `json:"subtotal_menu"`
 	DescuentoEfectivo float64 `json:"descuento_efectivo"`
 	ComisionTerminal  float64 `json:"comision_terminal"`
@@ -316,28 +318,36 @@ func acumularOrdenEnReporte(rep *ReporteVentasResponse, ord *OrdenHistorico) {
 		rep.TotalPropinas = redondearCentavos(rep.TotalPropinas + ord.Propina)
 		rep.TotalAjusteTarjeta = redondearCentavos(rep.TotalAjusteTarjeta + ord.Comision)
 
-		if strings.EqualFold(ord.MetodoPago, "Tarjeta") {
-			ord.DescuentoEfectivo = 0
-			ord.ComisionTerminal = redondearCentavos(ord.Total * tasaComisionTerminalMP)
-			ord.IngresoNeto = redondearCentavos(ord.Total - ord.ComisionTerminal)
+		efec, tarj := resolverMontosPagoOrden(ord.MetodoPago, ord.Total, ord.PagoEfectivo, ord.PagoTarjeta)
+		ord.PagoEfectivo = efec
+		ord.PagoTarjeta = tarj
+		ord.ComisionTerminal = 0
+
+		if tarj > 0 {
+			ord.ComisionTerminal = redondearCentavos(tarj * tasaComisionTerminalMP)
+			tarjetaNetaOrd := redondearCentavos(tarj - ord.ComisionTerminal)
 
 			rep.Tarjeta.Cantidad++
-			rep.Tarjeta.Total = redondearCentavos(rep.Tarjeta.Total + ord.Total)
+			rep.Tarjeta.Total = redondearCentavos(rep.Tarjeta.Total + tarj)
 			rep.TotalComisionTerminal = redondearCentavos(rep.TotalComisionTerminal + ord.ComisionTerminal)
-			rep.TarjetaNeto = redondearCentavos(rep.TarjetaNeto + ord.IngresoNeto)
-		} else {
-			desc := 0.0
-			if ord.SubtotalMenu > ord.Total {
-				desc = redondearCentavos(ord.SubtotalMenu - ord.Total)
-			}
-			ord.DescuentoEfectivo = desc
-			ord.ComisionTerminal = 0
-			ord.IngresoNeto = redondearCentavos(ord.Total)
-
-			rep.Efectivo.Cantidad++
-			rep.Efectivo.Total = redondearCentavos(rep.Efectivo.Total + ord.Total)
-			rep.TotalDescuentoEfectivo = redondearCentavos(rep.TotalDescuentoEfectivo + desc)
+			rep.TarjetaNeto = redondearCentavos(rep.TarjetaNeto + tarjetaNetaOrd)
 		}
+
+		if efec > 0 {
+			rep.Efectivo.Cantidad++
+			rep.Efectivo.Total = redondearCentavos(rep.Efectivo.Total + efec)
+		}
+
+		desc := 0.0
+		if efec > 0 {
+			desc = redondearCentavos(ord.SubtotalMenu + ord.Propina + ord.Comision - ord.Total)
+			if desc < 0 {
+				desc = 0
+			}
+		}
+		ord.DescuentoEfectivo = desc
+		rep.TotalDescuentoEfectivo = redondearCentavos(rep.TotalDescuentoEfectivo + desc)
+		ord.IngresoNeto = redondearCentavos(ord.Total - ord.ComisionTerminal)
 
 		if strings.EqualFold(ord.Tipo, "Para Llevar") {
 			rep.ParaLlevar.Cantidad++
@@ -404,6 +414,7 @@ func adminGetReporte(c *gin.Context) {
 		SELECT o.id, COALESCE(o.tipo, 'Comedor'), COALESCE(m.numero_mesa, 0),
 		       COALESCE(o.cliente_nombre, ''), o.estado, COALESCE(o.metodo_pago, ''),
 		       o.total, COALESCE(o.comision, 0), COALESCE(o.propina, 0),
+		       COALESCE(o.pago_efectivo, 0), COALESCE(o.pago_tarjeta, 0),
 		       DATE_FORMAT(o.fecha_creacion, '%Y-%m-%d %H:%i:%s'),
 		       COALESCE(SUM(od.cantidad), 0),
 		       COALESCE(SUM(od.subtotal), 0)
@@ -413,7 +424,7 @@ func adminGetReporte(c *gin.Context) {
 		WHERE o.estado IN ('Pagada', 'Cancelada')
 		  AND COALESCE(o.es_prueba, 0) = 0` + filtroSQL + `
 		GROUP BY o.id, o.tipo, m.numero_mesa, o.cliente_nombre, o.estado, o.metodo_pago,
-		         o.total, o.comision, o.propina, o.fecha_creacion
+		         o.total, o.comision, o.propina, o.pago_efectivo, o.pago_tarjeta, o.fecha_creacion
 		ORDER BY o.id DESC`
 
 	rows, err := db.Query(queryOrdenes, args...)
@@ -430,6 +441,7 @@ func adminGetReporte(c *gin.Context) {
 			&ord.ID, &ord.Tipo, &ord.NumeroMesa,
 			&ord.ClienteNombre, &ord.Estado, &ord.MetodoPago,
 			&ord.Total, &ord.Comision, &ord.Propina,
+			&ord.PagoEfectivo, &ord.PagoTarjeta,
 			&fechaRaw, &ord.CantidadItems, &ord.SubtotalMenu,
 		); err != nil {
 			continue

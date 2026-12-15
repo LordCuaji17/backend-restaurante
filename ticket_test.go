@@ -330,3 +330,128 @@ func TestFormatearTicketCorteDia(t *testing.T) {
 	}
 	verificarAnchoLineasTicket(t, out)
 }
+
+func TestNormalizarNota(t *testing.T) {
+	if got := normalizarNota("  sin   cebolla\n\t salsa   aparte  "); got != "sin cebolla salsa aparte" {
+		t.Fatalf("normalización inesperada: %q", got)
+	}
+	larga := strings.Repeat("a", 200)
+	if got := normalizarNota(larga); len([]rune(got)) != 160 {
+		t.Fatalf("longitud esperada 160, obtuvo %d", len([]rune(got)))
+	}
+}
+
+func TestConsolidarItemsLoteConNotas(t *testing.T) {
+	entrada := []AgregarProductoRequest{
+		{ProductoID: 1, Cantidad: 1, Notas: " sin cebolla "},
+		{ProductoID: 1, Cantidad: 2, Notas: "sin   cebolla"},
+		{ProductoID: 1, Cantidad: 1, Notas: "bien dorado"},
+		{ProductoID: 1, Cantidad: 3, Notas: ""},
+	}
+	res := consolidarItemsLote(entrada)
+	if len(res) != 3 {
+		t.Fatalf("se esperaban 3 líneas consolidadas, se obtuvieron %d: %+v", len(res), res)
+	}
+	if res[0].Cantidad != 3 || res[0].Notas != "sin cebolla" {
+		t.Fatalf("índice 0 inesperado: %+v", res[0])
+	}
+	if res[1].Cantidad != 1 || res[1].Notas != "bien dorado" {
+		t.Fatalf("índice 1 inesperado: %+v", res[1])
+	}
+	if res[2].Cantidad != 3 || res[2].Notas != "" {
+		t.Fatalf("índice 2 inesperado: %+v", res[2])
+	}
+}
+
+func TestCalcularCobroOrdenMixto(t *testing.T) {
+	// Subtotal 500: $300 en tarjeta + $200 base efectivo -> efectivo $192 (desc $8), total $492
+	c1, err := calcularCobroOrden(500, "Mixto", 0, 300)
+	if err != nil {
+		t.Fatalf("error inesperado en mixto sin propina: %v", err)
+	}
+	if c1.MetodoPago != "Mixto" || c1.PagoTarjeta != 300 || c1.PagoEfectivo != 192 || c1.DescuentoEfectivo != 8 || c1.TotalFinal != 492 {
+		t.Fatalf("resultado mixto inesperado: %+v", c1)
+	}
+
+	// Subtotal 500: $300 tarjeta + $30 propina = $330 tarjeta, $200 efectivo -> $192, total $522
+	c2, err := calcularCobroOrden(500, "Mixto", 30, 300)
+	if err != nil {
+		t.Fatalf("error inesperado en mixto con propina: %v", err)
+	}
+	if c2.PagoTarjeta != 330 || c2.PagoEfectivo != 192 || c2.DescuentoEfectivo != 8 || c2.Propina != 30 || c2.TotalFinal != 522 {
+		t.Fatalf("resultado mixto con propina inesperado: %+v", c2)
+	}
+
+	// Casos inválidos
+	for _, montoTarj := range []float64{0, -10, 500, 600} {
+		if _, err := calcularCobroOrden(500, "Mixto", 0, montoTarj); err == nil {
+			t.Fatalf("se esperaba error con montoTarjeta=%.2f", montoTarj)
+		}
+	}
+	if _, err := calcularCobroOrden(500, "Cripto", 0, 0); err == nil {
+		t.Fatalf("se esperaba error con método inválido")
+	}
+}
+
+func TestFormatearTicketConNotas(t *testing.T) {
+	lineas := []LineaTicket{
+		{Nombre: "Camarones Al Ajillo", Categoria: "Camarones", Notas: "Sin cebolla, salsa aparte y muy bien dorados", Cantidad: 2, Subtotal: 440},
+		{Nombre: "Refresco 355 ml", Categoria: "Bebidas", Notas: "Sin hielo", Cantidad: 2, Subtotal: 70},
+	}
+	out := formatearTicket("12", 3, "Comedor", "", lineas, "Tarjeta", 510, 0, 0, time.Date(2026, 12, 15, 14, 0, 0, 0, time.UTC))
+	vista := etiquetas.ReplaceAllString(strings.ReplaceAll(out, "{br}", "\n"), "")
+	t.Log("\n" + vista)
+
+	if !strings.Contains(vista, "* Sin cebolla") || !strings.Contains(vista, "* Sin hielo") {
+		t.Fatalf("faltan notas en el ticket:\n%s", vista)
+	}
+	verificarAnchoLineasTicket(t, out)
+}
+
+func TestFormatearPrecuentaConNotas(t *testing.T) {
+	lineas := []LineaTicket{
+		{Nombre: "Filete Empanizado", Categoria: "Filetes", Notas: "Bien dorado, sin picante", Cantidad: 1, Subtotal: 160},
+	}
+	totEfec, desc := calcularTotalCobro(160, "Efectivo", 0)
+	out := formatearPrecuenta("22", 1, "Comedor", "", lineas, 160, totEfec, desc, time.Date(2026, 12, 15, 14, 15, 0, 0, time.UTC))
+	vista := etiquetas.ReplaceAllString(strings.ReplaceAll(out, "{br}", "\n"), "")
+
+	if !strings.Contains(vista, "* Bien dorado") {
+		t.Fatalf("falta nota en pre-cuenta:\n%s", vista)
+	}
+	verificarAnchoLineasTicket(t, out)
+}
+
+func TestFormatearTicketMixto(t *testing.T) {
+	lineas := []LineaTicket{
+		{Nombre: "Piña Rellena de Mariscos", Categoria: "Especialidades", Cantidad: 2, Subtotal: 470},
+		{Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 1, Subtotal: 30},
+	}
+	// Subtotal 500 -> Tarjeta 300 + propina 30 = 330; Efectivo 200 -> 192 (desc 8); Total 522
+	cobro, err := calcularCobroOrden(500, "Mixto", 30, 300)
+	if err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	out := formatearTicketConDesglose("31", 4, "Comedor", "", lineas, cobro.MetodoPago, cobro.TotalFinal, cobro.Propina, cobro.DescuentoEfectivo, cobro.PagoEfectivo, cobro.PagoTarjeta, time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC))
+	vista := etiquetas.ReplaceAllString(strings.ReplaceAll(out, "{br}", "\n"), "")
+	t.Log("\n" + vista)
+
+	for _, esperado := range []string{"SUBTOTAL:", "DESC. EFECTIVO (4%):", "PROPINA:", "MÉTODO DE PAGO:", "Mixto", "TARJETA:", "$330.00", "EFECTIVO:", "$192.00", "$522.00"} {
+		if !strings.Contains(vista, esperado) {
+			t.Fatalf("falta %q en ticket mixto:\n%s", esperado, vista)
+		}
+	}
+	verificarAnchoLineasTicket(t, out)
+
+	// Sin propina
+	cobroSinProp, err := calcularCobroOrden(500, "Mixto", 0, 300)
+	if err != nil {
+		t.Fatalf("error inesperado sin propina: %v", err)
+	}
+	outSinProp := formatearTicketConDesglose("32", 4, "Comedor", "", lineas, cobroSinProp.MetodoPago, cobroSinProp.TotalFinal, cobroSinProp.Propina, cobroSinProp.DescuentoEfectivo, cobroSinProp.PagoEfectivo, cobroSinProp.PagoTarjeta, time.Date(2026, 12, 15, 15, 5, 0, 0, time.UTC))
+	vistaSinProp := etiquetas.ReplaceAllString(strings.ReplaceAll(outSinProp, "{br}", "\n"), "")
+	if strings.Contains(vistaSinProp, "PROPINA:") {
+		t.Fatalf("no debe mostrar PROPINA cuando es 0:\n%s", vistaSinProp)
+	}
+	verificarAnchoLineasTicket(t, outSinProp)
+}

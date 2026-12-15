@@ -26,21 +26,23 @@ ADMIN_PASS=<CONTRASEÑA_ADMIN>
 3. Si el pago falla, se cancela, expira o se agota el tiempo, la orden **sigue abierta**, no se imprime ticket y responde `409` con el motivo. Al agotarse el tiempo el cobro se cancela para no bloquear la terminal.
 4. Si la terminal tiene otro cobro pendiente, responde `409` pidiendo cancelarlo en la pantalla de la terminal.
 
-El pago en efectivo aplica automáticamente **4% de descuento** sobre el total de la cuenta, redondeado hacia abajo al peso entero (`floor(subtotal * 0.96)`), mientras que con tarjeta se cobra el precio exacto del menú (sin recargos extra).
+El pago en efectivo aplica automáticamente **4% de descuento** sobre el total de la cuenta, redondeado hacia abajo al peso entero (`floor(subtotal * 0.96)`), mientras que con tarjeta se cobra el precio exacto del menú (sin recargos extra). También soporta **pago mixto (`"Mixto"`)**, donde la parte en tarjeta (`monto_tarjeta` + `propina` opcional) conserva el precio exacto de menú en Point Smart y el monto restante en efectivo recibe el 4% de descuento redondeado hacia abajo.
 
 ## 📋 Actualizaciones de órdenes y tickets
 - **Cancelar pedido (`POST /api/ordenes/:id/cancelar`):** Marca una orden abierta (de mesa o para llevar) con estado `Cancelada` conservando el historial y libera la mesa automáticamente si no tiene otras cuentas abiertas. Al arrancar, `asegurarEsquema` agrega `'Cancelada'` a `ordenes.estado` en bases existentes.
-- **Agregar varios platillos en lote (`POST /api/ordenes/:id/agregar-lote`):** Recibe `{"items": [{"producto_id": 1, "cantidad": 2}, ...]}` y los registra en una sola transacción devolviendo la orden actualizada.
+- **Agregar varios platillos en lote (`POST /api/ordenes/:id/agregar-lote`):** Recibe `{"items": [{"producto_id": 1, "cantidad": 2, "notas": "..."}, ...]}` y los registra en una sola transacción devolviendo la orden actualizada.
+- **Notas rápidas por platillo (`PATCH /api/ordenes/:id/detalles/:detalle_id/nota`):** Permite agregar o editar indicaciones cortas en cada platillo (`notas`), agrupando ítems idénticos por `(producto_id, notas)` y mostrándolas debajo del platillo tanto en la app como en el ticket térmico y la pre-cuenta.
 - **Agrupación por categoría en orden y ticket:** `ItemOrden` incluye el campo `categoria` y tanto la lista de la orden (`GET /api/ordenes/:id`, `GET /api/mesas/:id/orden`) como el ticket impreso agrupan/ordenan los productos por especialidad/categoría dejando **Órdenes Extra** y **Bebidas** al final (en el ticket impreso sin títulos intermedios para mantener el diseño limpio).
 - **Panel de Administrador (`/api/admin/*`):**
   - `POST /api/admin/login`: Autenticación fija configurable con `ADMIN_USER` / `ADMIN_PASS` (default `admin` / `rinconcito2026`), devuelve token HMAC con duración de 24 h.
   - `GET /api/admin/reporte`: Histórico de ventas por `periodo` (`dia`, `semana`, `mes`, `rango`, `todo`) con totales en Efectivo, Tarjeta, Comedor, Para Llevar, propinas, más vendidos y listado de órdenes.
   - `GET /api/admin/productos`, `POST /api/admin/productos`, `PUT /api/admin/productos/:id`, `PATCH /api/admin/productos/:id/estado`: Administración del catálogo (crear, editar y activar/desactivar platillos).
   - **Modo Pruebas y reinicio de histórico:** Las órdenes marcadas con `es_prueba: true` no entran al histórico real ni cobran tarjeta en la terminal Point Smart. Además incluye `POST /api/admin/limpiar-pruebas` y `POST /api/admin/reiniciar-historial` (con confirmación de contraseña) para dejar las ventas en `$0.00`.
-- **Pre-cuenta, reabrir efectivo y cierre de día (`turno.go`):**
+- **Pre-cuenta, reabrir efectivo, cierre de día y cortes anteriores (`turno.go`):**
   - `POST /api/ordenes/:id/precuenta`: Imprime ticket informativo con totales de **Tarjeta** y **Efectivo (-4%)** sin cerrar ni cobrar la orden.
-  - `POST /api/ordenes/:id/reabrir`: Reabre cuentas pagadas en **Efectivo** del turno actual (restaurando el subtotal real para agregar más platillos).
+  - `POST /api/ordenes/:id/reabrir`: Reabre cuentas pagadas únicamente en **Efectivo** del turno actual (restaurando el subtotal real para agregar más platillos).
   - `GET /api/turno/actual` y `POST /api/turno/cerrar`: Muestra el turno abierto y realiza el **corte del día** (con impresión térmica en Point Smart).
+  - `GET /api/turno/cortes`, `GET /api/turno/cortes/:id` y `POST /api/turno/cortes/:id/imprimir`: Consulta el historial de cortes de días anteriores, su desglose financiero/cuentas y permite reimprimir el ticket térmico de cualquier corte pasado.
 
 ## 📍 Ubicaciones locales y contexto completo
 - **Backend Go:** `/home/lordcuaji17/Documents/backend-restaurante`

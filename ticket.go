@@ -13,12 +13,23 @@ import (
 // Ancho del ticket en caracteres (papel térmico de 58 mm ≈ 32 columnas).
 const anchoTicket = 32
 
-// LineaTicket es un renglón de la cuenta ya agrupado por producto.
+// LineaTicket es un renglón de la cuenta ya agrupado por producto y nota.
 type LineaTicket struct {
 	Nombre    string
 	Categoria string
+	Notas     string
 	Cantidad  int
 	Subtotal  float64
+}
+
+// normalizarNota limpia espacios y saltos de línea y limita la longitud de una nota de platillo.
+func normalizarNota(s string) string {
+	limpio := strings.Join(strings.Fields(s), " ")
+	runas := []rune(limpio)
+	if len(runas) > 160 {
+		return strings.TrimSpace(string(runas[:160]))
+	}
+	return limpio
 }
 
 // normalizarCategoria estandariza una categoría para comparaciones y ordenamiento.
@@ -137,6 +148,16 @@ func partirTexto(s string, n int) []string {
 	return lineas
 }
 
+// CobroCalculado concentra el resultado exacto de un cobro en Efectivo, Tarjeta o Mixto.
+type CobroCalculado struct {
+	MetodoPago        string
+	TotalFinal        float64
+	PagoEfectivo      float64
+	PagoTarjeta       float64
+	DescuentoEfectivo float64
+	Propina           float64
+}
+
 // calcularTotalCobro calcula el total final y descuento en efectivo (4% redondeado hacia abajo).
 // En tarjeta se cobra el precio exacto del menú más la propina opcional.
 func calcularTotalCobro(subtotal float64, metodoPago string, propina float64) (totalFinal, descuentoEfectivo float64) {
@@ -155,6 +176,75 @@ func calcularTotalCobro(subtotal float64, metodoPago string, propina float64) (t
 		descuento = 0
 	}
 	return totalEfectivo, descuento
+}
+
+// calcularCobroOrden calcula los montos finales para Efectivo, Tarjeta o Mixto.
+func calcularCobroOrden(subtotal float64, metodoPago string, propina float64, montoTarjetaBase float64) (CobroCalculado, error) {
+	sub := redondearCentavos(math.Max(0, subtotal))
+	prop := redondearCentavos(math.Max(0, propina))
+
+	switch strings.ToLower(strings.TrimSpace(metodoPago)) {
+	case "", "efectivo":
+		totEfec, desc := calcularTotalCobro(sub, "Efectivo", 0)
+		totEfec = redondearCentavos(totEfec)
+		desc = redondearCentavos(desc)
+		return CobroCalculado{
+			MetodoPago:        "Efectivo",
+			TotalFinal:        totEfec,
+			PagoEfectivo:      totEfec,
+			PagoTarjeta:       0,
+			DescuentoEfectivo: desc,
+			Propina:           0,
+		}, nil
+
+	case "tarjeta":
+		totTarj := redondearCentavos(sub + prop)
+		return CobroCalculado{
+			MetodoPago:        "Tarjeta",
+			TotalFinal:        totTarj,
+			PagoEfectivo:      0,
+			PagoTarjeta:       totTarj,
+			DescuentoEfectivo: 0,
+			Propina:           prop,
+		}, nil
+
+	case "mixto":
+		tarjBase := redondearCentavos(montoTarjetaBase)
+		if sub <= 0 {
+			return CobroCalculado{}, fmt.Errorf("la cuenta no tiene consumo para dividir")
+		}
+		if tarjBase <= 0 || tarjBase >= sub {
+			return CobroCalculado{}, fmt.Errorf("el monto en tarjeta debe ser mayor a $0 y menor al subtotal ($%.2f)", sub)
+		}
+		baseEfectivo := redondearCentavos(sub - tarjBase)
+		pagoEfec, desc := calcularTotalCobro(baseEfectivo, "Efectivo", 0)
+		pagoEfec = redondearCentavos(pagoEfec)
+		desc = redondearCentavos(desc)
+		pagoTarj := redondearCentavos(tarjBase + prop)
+		totalFinal := redondearCentavos(pagoTarj + pagoEfec)
+		return CobroCalculado{
+			MetodoPago:        "Mixto",
+			TotalFinal:        totalFinal,
+			PagoEfectivo:      pagoEfec,
+			PagoTarjeta:       pagoTarj,
+			DescuentoEfectivo: desc,
+			Propina:           prop,
+		}, nil
+
+	default:
+		return CobroCalculado{}, fmt.Errorf("método de pago no válido (usa Efectivo, Tarjeta o Mixto)")
+	}
+}
+
+// resolverMontosPagoOrden devuelve los montos en efectivo y tarjeta siendo compatible con registros históricos.
+func resolverMontosPagoOrden(metodoPago string, total, pagoEfectivo, pagoTarjeta float64) (efec, tarj float64) {
+	if pagoEfectivo > 0 || pagoTarjeta > 0 {
+		return redondearCentavos(pagoEfectivo), redondearCentavos(pagoTarjeta)
+	}
+	if strings.EqualFold(metodoPago, "Tarjeta") {
+		return 0, redondearCentavos(total)
+	}
+	return redondearCentavos(total), 0
 }
 
 // ResumenCorteTicket concentra los montos del turno para imprimir el corte del día.
@@ -213,6 +303,11 @@ func escribirEncabezadoYLineas(sb *strings.Builder, ordenID string, mesa int, ti
 			// El resto del nombre queda confinado estrictamente a la columna de producto
 			izq(strings.Repeat(" ", colCant) + padDer(resto, colNombre) + strings.Repeat(" ", colPrecio))
 		}
+		if nota := normalizarNota(l.Notas); nota != "" {
+			for _, lineaNota := range partirTexto("* "+nota, anchoTicket-colCant) {
+				izq(strings.Repeat(" ", colCant) + padDer(lineaNota, anchoTicket-colCant))
+			}
+		}
 	}
 	izq(sep)
 }
@@ -220,26 +315,34 @@ func escribirEncabezadoYLineas(sb *strings.Builder, ordenID string, mesa int, ti
 // formatearTicket arma el texto con las etiquetas de Mercado Pago Point.
 // Cada renglón mide exactamente anchoTicket caracteres para que las columnas queden alineadas.
 func formatearTicket(ordenID string, mesa int, tipo string, clienteNombre string, lineas []LineaTicket, metodoPago string, total float64, propina float64, descuento float64, fecha time.Time) string {
+	return formatearTicketConDesglose(ordenID, mesa, tipo, clienteNombre, lineas, metodoPago, total, propina, descuento, 0, 0, fecha)
+}
+
+func formatearTicketConDesglose(ordenID string, mesa int, tipo string, clienteNombre string, lineas []LineaTicket, metodoPago string, total float64, propina float64, descuento float64, pagoEfectivo float64, pagoTarjeta float64, fecha time.Time) string {
 	var sb strings.Builder
 	izq := func(texto string) { sb.WriteString("{left}" + texto + "{/left}{br}") }
 	sep := strings.Repeat("-", anchoTicket)
 
 	escribirEncabezadoYLineas(&sb, ordenID, mesa, tipo, clienteNombre, "", lineas, fecha)
 
-	if descuento > 0 {
-		subtotalComida := total + descuento
+	if descuento > 0 || propina > 0 {
+		subtotalComida := redondearCentavos(total - propina + descuento)
 		izq(padDer("SUBTOTAL:", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", subtotalComida), 10))
-		izq(padDer("DESC. EFECTIVO (4%):", anchoTicket-10) + padIzq(fmt.Sprintf("-$%.2f", descuento), 10))
-		izq(sep)
-	} else if propina > 0 {
-		subtotalComida := total - propina
-		izq(padDer("SUBTOTAL:", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", subtotalComida), 10))
-		izq(padDer("PROPINA:", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", propina), 10))
+		if descuento > 0 {
+			izq(padDer("DESC. EFECTIVO (4%):", anchoTicket-10) + padIzq(fmt.Sprintf("-$%.2f", descuento), 10))
+		}
+		if propina > 0 {
+			izq(padDer("PROPINA:", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", propina), 10))
+		}
 		izq(sep)
 	}
 	sb.WriteString("{left}{b}{w}" + padDer("TOTAL", 6) + padIzq(fmt.Sprintf("$%.2f", total), anchoTicket/2-6) + "{/w}{/b}{/left}{br}")
 	if metodoPago != "" {
 		izq(padDer("MÉTODO DE PAGO:", anchoTicket-14) + padIzq(metodoPago, 14))
+	}
+	if pagoTarjeta > 0 && pagoEfectivo > 0 {
+		izq(padDer("  TARJETA:", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", pagoTarjeta), 10))
+		izq(padDer("  EFECTIVO:", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", pagoEfectivo), 10))
 	}
 	izq(sep)
 	sb.WriteString("{br}{center}¡Gracias por su visita!{/center}{br}")
