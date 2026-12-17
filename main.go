@@ -132,6 +132,7 @@ func main() {
 	router := gin.Default()
 
 	// Rutas de la API
+	router.GET("/api/config/menu", getConfigMenu)
 	router.GET("/api/productos", getProductos)
 	router.GET("/api/mesas", getMesas)
 	router.POST("/api/ordenes", crearOrden)
@@ -163,6 +164,7 @@ func main() {
 		admin.POST("/productos", adminCrearProducto)
 		admin.PUT("/productos/:id", adminActualizarProducto)
 		admin.PATCH("/productos/:id/estado", adminCambiarEstadoProducto)
+		admin.POST("/menu/perfil", adminCambiarPerfilMenu)
 		admin.POST("/limpiar-pruebas", adminLimpiarPruebas)
 		admin.POST("/reiniciar-historial", adminReiniciarHistorial)
 	}
@@ -233,7 +235,7 @@ func asegurarEsquema(db *sql.DB) {
 	asegurarColumna(db, "ordenes", "pago_efectivo", "DECIMAL(10,2) NOT NULL DEFAULT 0.00")
 	asegurarColumna(db, "ordenes", "pago_tarjeta", "DECIMAL(10,2) NOT NULL DEFAULT 0.00")
 
-	aplicarMigracionMenuEditorial2026(db)
+	inicializarPerfilMenu(db)
 }
 
 // verificarOrdenAbierta valida dentro de una transacción que la orden exista y siga modificable.
@@ -992,12 +994,13 @@ func pagarOrden(c *gin.Context) {
 		return
 	}
 
-	// Nuevo modelo de precios:
+	// Modelo de precios según el perfil de menú vigente:
 	// - Tarjeta: cobra el precio exacto del menú más propina opcional.
-	// - Efectivo: aplica 4% de descuento redondeado hacia abajo al peso entero.
-	// - Mixto: la parte de tarjeta conserva precio de menú (+ propina) y el resto en efectivo recibe 4% floor.
+	// - Efectivo: aplica 4% de descuento floor solo cuando está activo el menú nuevo.
+	// - Mixto: la parte de tarjeta conserva precio de menú (+ propina) y el resto en efectivo sigue la regla vigente.
 	comision := 0.0
-	cobro, err := calcularCobroOrden(subtotal, req.MetodoPago, req.Propina, req.MontoTarjeta)
+	cfgMenu := obtenerConfigMenu(db)
+	cobro, err := calcularCobroOrdenConDescuento(subtotal, req.MetodoPago, req.Propina, req.MontoTarjeta, cfgMenu.DescuentoEfectivoActivo)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -1280,7 +1283,7 @@ func procesarImpresion(ordenID string, metodoPago string, total float64, propina
 		}
 	} else {
 		if total <= 0 {
-			total, descuento = calcularTotalCobro(totalCalculado, metodoPago, 0)
+			total, descuento = calcularTotalCobroConDescuento(totalCalculado, metodoPago, 0, obtenerConfigMenu(db).DescuentoEfectivoActivo)
 			efec = total
 			tarj = 0
 		} else if totalCalculado+propina > total {

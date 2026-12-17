@@ -161,6 +161,11 @@ type CobroCalculado struct {
 // calcularTotalCobro calcula el total final y descuento en efectivo (4% redondeado hacia abajo).
 // En tarjeta se cobra el precio exacto del menú más la propina opcional.
 func calcularTotalCobro(subtotal float64, metodoPago string, propina float64) (totalFinal, descuentoEfectivo float64) {
+	return calcularTotalCobroConDescuento(subtotal, metodoPago, propina, true)
+}
+
+// calcularTotalCobroConDescuento permite activar o desactivar el descuento del 4% en efectivo según el menú vigente.
+func calcularTotalCobroConDescuento(subtotal float64, metodoPago string, propina float64, descuentoActivo bool) (totalFinal, descuentoEfectivo float64) {
 	if subtotal < 0 {
 		subtotal = 0
 	}
@@ -169,6 +174,9 @@ func calcularTotalCobro(subtotal float64, metodoPago string, propina float64) (t
 	}
 	if strings.EqualFold(metodoPago, "Tarjeta") {
 		return subtotal + propina, 0
+	}
+	if !descuentoActivo {
+		return subtotal, 0
 	}
 	totalEfectivo := math.Floor(subtotal*0.96 + 1e-9)
 	descuento := subtotal - totalEfectivo
@@ -180,12 +188,17 @@ func calcularTotalCobro(subtotal float64, metodoPago string, propina float64) (t
 
 // calcularCobroOrden calcula los montos finales para Efectivo, Tarjeta o Mixto.
 func calcularCobroOrden(subtotal float64, metodoPago string, propina float64, montoTarjetaBase float64) (CobroCalculado, error) {
+	return calcularCobroOrdenConDescuento(subtotal, metodoPago, propina, montoTarjetaBase, true)
+}
+
+// calcularCobroOrdenConDescuento calcula los montos finales respetando si el descuento en efectivo está activo.
+func calcularCobroOrdenConDescuento(subtotal float64, metodoPago string, propina float64, montoTarjetaBase float64, descuentoActivo bool) (CobroCalculado, error) {
 	sub := redondearCentavos(math.Max(0, subtotal))
 	prop := redondearCentavos(math.Max(0, propina))
 
 	switch strings.ToLower(strings.TrimSpace(metodoPago)) {
 	case "", "efectivo":
-		totEfec, desc := calcularTotalCobro(sub, "Efectivo", 0)
+		totEfec, desc := calcularTotalCobroConDescuento(sub, "Efectivo", 0, descuentoActivo)
 		totEfec = redondearCentavos(totEfec)
 		desc = redondearCentavos(desc)
 		return CobroCalculado{
@@ -217,7 +230,7 @@ func calcularCobroOrden(subtotal float64, metodoPago string, propina float64, mo
 			return CobroCalculado{}, fmt.Errorf("el monto en tarjeta debe ser mayor a $0 y menor al subtotal ($%.2f)", sub)
 		}
 		baseEfectivo := redondearCentavos(sub - tarjBase)
-		pagoEfec, desc := calcularTotalCobro(baseEfectivo, "Efectivo", 0)
+		pagoEfec, desc := calcularTotalCobroConDescuento(baseEfectivo, "Efectivo", 0, descuentoActivo)
 		pagoEfec = redondearCentavos(pagoEfec)
 		desc = redondearCentavos(desc)
 		pagoTarj := redondearCentavos(tarjBase + prop)
@@ -350,7 +363,7 @@ func formatearTicketConDesglose(ordenID string, mesa int, tipo string, clienteNo
 	return sb.String()
 }
 
-// formatearPrecuenta imprime los platillos y ambos totales (Tarjeta y Efectivo -4%) sin cobrar.
+// formatearPrecuenta imprime los platillos y los totales (con o sin -4% en efectivo según menú activo) sin cobrar.
 func formatearPrecuenta(ordenID string, mesa int, tipo string, clienteNombre string, lineas []LineaTicket, totalTarjeta, totalEfectivo, descuentoEfectivo float64, fecha time.Time) string {
 	var sb strings.Builder
 	izq := func(texto string) { sb.WriteString("{left}" + texto + "{/left}{br}") }
@@ -358,10 +371,15 @@ func formatearPrecuenta(ordenID string, mesa int, tipo string, clienteNombre str
 
 	escribirEncabezadoYLineas(&sb, ordenID, mesa, tipo, clienteNombre, "*** PRE-CUENTA ***", lineas, fecha)
 
-	sb.WriteString("{left}{b}" + padDer("TOTAL TARJETA:", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", totalTarjeta), 10) + "{/b}{/left}{br}")
-	sb.WriteString("{left}{b}" + padDer("EFECTIVO (-4%):", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", totalEfectivo), 10) + "{/b}{/left}{br}")
-	if descuentoEfectivo > 0 {
-		sb.WriteString(fmt.Sprintf("{center}Ahorra $%.2f en efectivo{/center}{br}", descuentoEfectivo))
+	if descuentoEfectivo > 0.009 || math.Abs(totalTarjeta-totalEfectivo) > 0.009 {
+		sb.WriteString("{left}{b}" + padDer("TOTAL TARJETA:", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", totalTarjeta), 10) + "{/b}{/left}{br}")
+		sb.WriteString("{left}{b}" + padDer("EFECTIVO (-4%):", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", totalEfectivo), 10) + "{/b}{/left}{br}")
+		if descuentoEfectivo > 0 {
+			sb.WriteString(fmt.Sprintf("{center}Ahorra $%.2f en efectivo{/center}{br}", descuentoEfectivo))
+		}
+	} else {
+		sb.WriteString("{left}{b}" + padDer("TOTAL A PAGAR:", anchoTicket-10) + padIzq(fmt.Sprintf("$%.2f", totalTarjeta), 10) + "{/b}{/left}{br}")
+		sb.WriteString("{center}Efectivo o Tarjeta{/center}{br}")
 	}
 	izq(sep)
 	sb.WriteString("{center}{s}Pre-cuenta informativa{/s}{/center}{br}{br}{br}")

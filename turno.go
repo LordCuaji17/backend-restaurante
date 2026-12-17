@@ -92,8 +92,9 @@ func imprimirPrecuenta(c *gin.Context) {
 		return
 	}
 
+	cfgMenu := obtenerConfigMenu(db)
 	totalTarjeta := subtotal
-	totalEfectivo, descEfectivo := calcularTotalCobro(subtotal, "Efectivo", 0)
+	totalEfectivo, descEfectivo := calcularTotalCobroConDescuento(subtotal, "Efectivo", 0, cfgMenu.DescuentoEfectivoActivo)
 	ticketText := formatearPrecuenta(ordenIDStr, mesa, tipoStr, cli, lineas, totalTarjeta, totalEfectivo, descEfectivo, time.Now().In(zonaMexico()))
 
 	if err := enviarImpresionPoint("precuenta-"+ordenIDStr, ticketText); err != nil {
@@ -104,10 +105,11 @@ func imprimirPrecuenta(c *gin.Context) {
 	db.Exec("UPDATE ordenes SET estado = 'Impresa' WHERE id = ? AND estado = 'Abierta'", ordenID)
 
 	c.JSON(http.StatusOK, gin.H{
-		"mensaje":            "Pre-cuenta enviada a la terminal",
-		"total_tarjeta":      totalTarjeta,
-		"total_efectivo":     totalEfectivo,
-		"descuento_efectivo": descEfectivo,
+		"mensaje":                   "Pre-cuenta enviada a la terminal",
+		"total_tarjeta":             totalTarjeta,
+		"total_efectivo":            totalEfectivo,
+		"descuento_efectivo":        descEfectivo,
+		"descuento_efectivo_activo": cfgMenu.DescuentoEfectivoActivo,
 	})
 }
 

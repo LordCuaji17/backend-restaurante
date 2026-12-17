@@ -27,7 +27,8 @@ Este archivo proporciona el contexto completo del ecosistema **Mariscos El Rinco
 ## 2. Mapa de Archivos Clave
 
 ### Backend Go (`/home/lordcuaji17/Documents/backend-restaurante`)
-- `main.go`: Rutas Gin, controladores de mesas/productos/órdenes, `cancelarOrden`, `agregarProductosLote`, `actualizarNotaDetalle`, `pagarOrden` (Efectivo, Tarjeta y Mixto), `cobrarEnTerminal`, `procesarImpresion`, `asegurarEsquema` (migración automática de `'Cancelada'`, `notas`, `pago_efectivo`, `pago_tarjeta`, etc.).
+- `main.go`: Rutas Gin, controladores de mesas/productos/órdenes, `cancelarOrden`, `agregarProductosLote`, `actualizarNotaDetalle`, `pagarOrden` (Efectivo, Tarjeta y Mixto), `cobrarEnTerminal`, `procesarImpresion`, `asegurarEsquema` (migración automática de `'Cancelada'`, `notas`, `pago_efectivo`, `pago_tarjeta`, `configuracion_sistema`, etc.).
+- `menu_migration.go`: Catálogos del Menú Anterior y Menú Nuevo Editorial, tabla `configuracion_sistema` y endpoints del switch de perfil de menú (`GET /api/config/menu`, `POST /api/admin/menu/perfil`).
 - `admin.go` & `admin_test.go`: Autenticación fija de administrador (`ADMIN_USER`/`ADMIN_PASS`, token HMAC 24 h), reporte histórico de ventas (`dia`, `semana`, `mes`, `rango`, `todo`) y CRUD de platillos.
 - `ticket.go`: Formateo térmico 58 mm (32 columnas UTF-8) con etiquetas de Mercado Pago Point y agrupación/ordenamiento por categoría (`prioridadCategoria`, `ordenarLineasTicket`, `ordenarItemsOrden`, `formatearTicket`).
 - `ticket_test.go`: Pruebas unitarias de formato de tickets, agrupación por categoría y consolidación de lotes.
@@ -41,7 +42,9 @@ Este archivo proporciona el contexto completo del ecosistema **Mariscos El Rinco
 - `java/.../PrecioHelper.kt`: Calculadora de precio base deseado a precio de menú en múltiplos de $5 (cubre `-4%` efectivo y `4.06%` Point Smart) y cálculo de división de **pago mixto** (`calcularPagoMixto`), usada en `AdminActivity`, `ProductosActivity` y `MesaActivity`.
 - `java/.../NotaDialogHelper.kt` & `res/layout/dialog_nota_platillo.xml`: Diálogo de notas rápidas por platillo (etiquetas predefinidas + texto libre).
 - `java/.../MainActivity.kt` & `res/layout/activity_main.xml`: Cuadrícula 2×2 de mesas + lista de pedidos Para Llevar.
-- `java/.../MesaActivity.kt` & `res/layout/activity_mesa.xml` & `ItemsAdapter.kt`: Detalle de cuenta agrupado por categoría, notas por platillo, stepper `-`/`+`, botón **Cancelar pedido** y modal de cobro Efectivo/Tarjeta/Mixto (`dialog_cobro.xml`).
+- `java/.../ConfigMenu.kt`: Sincronización y respaldo local del perfil de menú activo (`anterior` vs. `editorial`) y si el descuento del 4% en efectivo está habilitado.
+- `java/.../TicketPdfHelper.kt` & `res/xml/file_paths.xml`: Generación nativa en Android (`PdfDocument`) y envío por `FileProvider` + `ACTION_SEND` (WhatsApp) de tickets en PDF (pre-cuenta para pedidos en línea y comprobante pagado).
+- `java/.../MesaActivity.kt` & `res/layout/activity_mesa.xml` & `ItemsAdapter.kt`: Detalle de cuenta agrupado por categoría, notas por platillo, stepper `-`/`+`, botón **Compartir PDF**, botón **Cancelar pedido** y modal de cobro Efectivo/Tarjeta/Mixto (`dialog_cobro.xml`).
 - `java/.../ProductosActivity.kt` & `ProductosAdapter.kt` & `res/layout/activity_productos.xml` & `item_producto_grid.xml`: Catálogo POS con selección múltiple local, notas rápidas por platillo y envío en lote (`agregar-lote`), buscador y platillo fuera de menú (`dialog_producto_personalizado.xml`).
 - `java/.../TurnoActivity.kt` & `res/layout/activity_turno.xml` & `res/layout/item_corte_dia.xml`: Cuentas del turno actual, reapertura de efectivo, cierre de día e historial/reimpresión de cortes anteriores.
 
@@ -78,6 +81,8 @@ Este archivo proporciona el contexto completo del ecosistema **Mariscos El Rinco
 | `POST` | `/api/admin/productos` | Crea un platillo nuevo en `productos`. |
 | `PUT` | `/api/admin/productos/:id` | Actualiza nombre, precio, categoría y estado de un platillo. |
 | `PATCH` | `/api/admin/productos/:id/estado` | Activa o desactiva un platillo sin eliminarlo. |
+| `GET` | `/api/config/menu` | Devuelve el perfil de menú vigente (`anterior` o `editorial`) y si aplica `-4%` en efectivo. |
+| `POST` | `/api/admin/menu/perfil` | Cambia el perfil de menú activo (`anterior` / `editorial`) actualizando precios y conservando desactivados los platillos retirados. |
 | `POST` | `/api/admin/limpiar-pruebas` | Elimina todas las órdenes marcadas con `es_prueba = 1` y libera sus mesas. |
 | `POST` | `/api/admin/reiniciar-historial` | Reinicia el histórico de ventas en `$0.00` validando `ADMIN_PASS`. |
 

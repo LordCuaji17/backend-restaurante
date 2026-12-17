@@ -455,3 +455,86 @@ func TestFormatearTicketMixto(t *testing.T) {
 	}
 	verificarAnchoLineasTicket(t, outSinProp)
 }
+
+func TestCalcularCobroSinDescuentoEfectivo(t *testing.T) {
+	// Efectivo sin descuento: cobra subtotal exacto
+	totEfec, descEfec := calcularTotalCobroConDescuento(235, "Efectivo", 15, false)
+	if totEfec != 235 || descEfec != 0 {
+		t.Fatalf("efectivo sin descuento esperaba (235, 0), obtuvo (%.2f, %.2f)", totEfec, descEfec)
+	}
+
+	// Tarjeta sin descuento: subtotal + propina
+	totTarj, descTarj := calcularTotalCobroConDescuento(235, "Tarjeta", 24, false)
+	if totTarj != 259 || descTarj != 0 {
+		t.Fatalf("tarjeta sin descuento esperaba (259, 0), obtuvo (%.2f, %.2f)", totTarj, descTarj)
+	}
+
+	// Mixto sin descuento: $300 tarjeta (+$30 propina) + $200 efectivo exacto
+	cMix, err := calcularCobroOrdenConDescuento(500, "Mixto", 30, 300, false)
+	if err != nil {
+		t.Fatalf("error inesperado en mixto sin descuento: %v", err)
+	}
+	if cMix.PagoTarjeta != 330 || cMix.PagoEfectivo != 200 || cMix.DescuentoEfectivo != 0 || cMix.TotalFinal != 530 {
+		t.Fatalf("resultado mixto sin descuento inesperado: %+v", cMix)
+	}
+}
+
+func TestFormatearPrecuentaSinDescuento(t *testing.T) {
+	lineas := []LineaTicket{
+		{Nombre: "Refresco 355 ml", Categoria: "Bebidas", Cantidad: 2, Subtotal: 60},
+		{Nombre: "Piña Rellena de Mariscos", Categoria: "Especialidades", Cantidad: 1, Subtotal: 185},
+	}
+	totTarj := 245.0
+	totEfec, desc := calcularTotalCobroConDescuento(totTarj, "Efectivo", 0, false)
+	out := formatearPrecuenta("40", 1, "Comedor", "", lineas, totTarj, totEfec, desc, time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC))
+	vista := etiquetas.ReplaceAllString(strings.ReplaceAll(out, "{br}", "\n"), "")
+
+	for _, esperado := range []string{"*** PRE-CUENTA ***", "TOTAL A PAGAR:", "$245.00", "Efectivo o Tarjeta"} {
+		if !strings.Contains(vista, esperado) {
+			t.Fatalf("falta %q en pre-cuenta sin descuento:\n%s", esperado, vista)
+		}
+	}
+	for _, prohibido := range []string{"-4%", "Ahorra", "TOTAL TARJETA:"} {
+		if strings.Contains(vista, prohibido) {
+			t.Fatalf("no debe mostrar %q en pre-cuenta sin descuento:\n%s", prohibido, vista)
+		}
+	}
+	verificarAnchoLineasTicket(t, out)
+}
+
+func TestCatalogosPerfilesMenuConsistentes(t *testing.T) {
+	anterior := platillosMenuAnterior()
+	editorial := platillosMenuEditorial()
+	if len(anterior) != 51 || len(editorial) != 51 {
+		t.Fatalf("se esperaban 51 platillos en ambos perfiles, obtuvo anterior=%d editorial=%d", len(anterior), len(editorial))
+	}
+
+	desactivados := make(map[string]bool)
+	for _, n := range platillosDesactivadosMenu() {
+		desactivados[strings.ToLower(strings.TrimSpace(n))] = true
+	}
+
+	for i := range editorial {
+		if anterior[i].Nombre != editorial[i].Nombre {
+			t.Fatalf("nombre diferente en índice %d: anterior=%q editorial=%q", i, anterior[i].Nombre, editorial[i].Nombre)
+		}
+		if anterior[i].Categoria != editorial[i].Categoria {
+			t.Fatalf("categoría diferente en índice %d (%s): anterior=%q editorial=%q", i, anterior[i].Nombre, anterior[i].Categoria, editorial[i].Categoria)
+		}
+		if anterior[i].Precio <= 0 || editorial[i].Precio <= 0 {
+			t.Fatalf("precio inválido en %q: anterior=%.2f editorial=%.2f", anterior[i].Nombre, anterior[i].Precio, editorial[i].Precio)
+		}
+		if desactivados[strings.ToLower(strings.TrimSpace(anterior[i].Nombre))] {
+			t.Fatalf("el platillo %q no debe estar activo y desactivado a la vez", anterior[i].Nombre)
+		}
+	}
+
+	cfgAnt := configMenuParaPerfil(PerfilMenuAnterior)
+	if cfgAnt.PerfilMenu != PerfilMenuAnterior || cfgAnt.DescuentoEfectivoActivo {
+		t.Fatalf("config anterior inesperada: %+v", cfgAnt)
+	}
+	cfgEd := configMenuParaPerfil(PerfilMenuEditorial)
+	if cfgEd.PerfilMenu != PerfilMenuEditorial || !cfgEd.DescuentoEfectivoActivo {
+		t.Fatalf("config editorial inesperada: %+v", cfgEd)
+	}
+}
