@@ -27,10 +27,11 @@ Este archivo proporciona el contexto completo del ecosistema **Mariscos El Rinco
 ## 2. Mapa de Archivos Clave
 
 ### Backend Go (`/home/lordcuaji17/Documents/backend-restaurante`)
-- `main.go`: Rutas Gin, controladores de mesas/productos/órdenes, `cancelarOrden`, `agregarProductosLote`, `actualizarNotaDetalle`, `pagarOrden` (Efectivo, Tarjeta y Mixto), `cobrarEnTerminal`, `procesarImpresion`, `asegurarEsquema` (migración automática de `'Cancelada'`, `notas`, `pago_efectivo`, `pago_tarjeta`, `configuracion_sistema`, etc.).
+- `main.go`: Rutas Gin, controladores de mesas/productos/órdenes, `cancelarOrden`, `agregarProductosLote`, `actualizarNotaDetalle`, `pagarOrden` (Efectivo, Tarjeta, Transferencia y Mixto), `cobrarEnTerminal`, `procesarImpresion`, `asegurarEsquema` (migración automática de `'Cancelada'`, `'Evento'`, `notas`, `pago_efectivo`, `pago_tarjeta`, `pago_transferencia`, `fecha_pago`, `configuracion_sistema`, tablas de eventos, etc.).
+- `eventos.go` & `eventos_test.go`: Reservaciones y eventos con anticipos (`Efectivo`, `Tarjeta`, `Transferencia`), consumo abierto sobre una orden ligada, liquidación de saldo pendiente (Efectivo, Tarjeta, Transferencia o Mixto respetando el switch de descuento `-4%`), cancelación con retención o reembolso de anticipos, e impresión de comprobante.
 - `menu_migration.go`: Catálogos del Menú Anterior y Menú Nuevo Editorial, tabla `configuracion_sistema` y endpoints del switch de perfil de menú (`GET /api/config/menu`, `POST /api/admin/menu/perfil`).
-- `admin.go` & `admin_test.go`: Autenticación fija de administrador (`ADMIN_USER`/`ADMIN_PASS`, token HMAC 24 h), reporte histórico de ventas (`dia`, `semana`, `mes`, `rango`, `todo`) y CRUD de platillos.
-- `ticket.go`: Formateo térmico 58 mm (32 columnas UTF-8) con etiquetas de Mercado Pago Point y agrupación/ordenamiento por categoría (`prioridadCategoria`, `ordenarLineasTicket`, `ordenarItemsOrden`, `formatearTicket`).
+- `admin.go` & `admin_test.go`: Autenticación fija de administrador (`ADMIN_USER`/`ADMIN_PASS`, token HMAC 24 h), reporte histórico de ventas (`dia`, `semana`, `mes`, `rango`, `todo`, incluyendo anticipos y transferencias sin doble conteo) y CRUD de platillos.
+- `ticket.go`: Formateo térmico 58 mm (32 columnas UTF-8) con etiquetas de Mercado Pago Point, agrupación/ordenamiento por categoría (`prioridadCategoria`, `ordenarLineasTicket`, `ordenarItemsOrden`, `formatearTicket`) y comprobantes de eventos (`formatearComprobanteEvento`).
 - `ticket_test.go`: Pruebas unitarias de formato de tickets, agrupación por categoría y consolidación de lotes.
 - `schema.sql` / `init.sql` / `seed_data.sql`: Esquema SQL de `mesas`, `ordenes`, `orden_detalles`, `productos` y catálogo inicial.
 - `server`: Binario estático Linux desplegado en Render.
@@ -46,7 +47,9 @@ Este archivo proporciona el contexto completo del ecosistema **Mariscos El Rinco
 - `java/.../TicketPdfHelper.kt` & `res/xml/file_paths.xml`: Generación nativa en Android (`PdfDocument`) y envío por `FileProvider` + `ACTION_SEND` (WhatsApp) de tickets en PDF (pre-cuenta para pedidos en línea y comprobante pagado).
 - `java/.../MesaActivity.kt` & `res/layout/activity_mesa.xml` & `ItemsAdapter.kt`: Detalle de cuenta agrupado por categoría, notas por platillo, stepper `-`/`+`, botón **Compartir PDF**, botón **Cancelar pedido** y modal de cobro Efectivo/Tarjeta/Mixto (`dialog_cobro.xml`).
 - `java/.../ProductosActivity.kt` & `ProductosAdapter.kt` & `res/layout/activity_productos.xml` & `item_producto_grid.xml`: Catálogo POS con selección múltiple local, notas rápidas por platillo y envío en lote (`agregar-lote`), buscador y platillo fuera de menú (`dialog_producto_personalizado.xml`).
-- `java/.../TurnoActivity.kt` & `res/layout/activity_turno.xml` & `res/layout/item_corte_dia.xml`: Cuentas del turno actual, reapertura de efectivo, cierre de día e historial/reimpresión de cortes anteriores.
+- `java/.../TurnoActivity.kt` & `res/layout/activity_turno.xml` & `res/layout/item_corte_dia.xml`: Cuentas del turno actual (incluyendo transferencias y anticipos de eventos), reapertura de efectivo, cierre de día e historial/reimpresión de cortes anteriores.
+- `java/.../EventosActivity.kt` & `EventosAdapter.kt` & `res/layout/activity_eventos.xml` & `res/layout/item_evento.xml` & `res/layout/dialog_evento.xml`: Lista de eventos/reservaciones (Próximos / En curso e Historial) y alta de reservación con anticipo inicial opcional.
+- `java/.../EventoDetalleActivity.kt` & `res/layout/activity_evento_detalle.xml` & `res/layout/dialog_anticipo.xml` & `res/layout/dialog_liquidar_evento.xml`: Detalle del evento, captura continua de platillos vía `ProductosActivity`, registro de anticipos, impresión/PDF por WhatsApp, cancelación (retener/reembolsar) y liquidación de saldo pendiente.
 
 ---
 
@@ -75,6 +78,15 @@ Este archivo proporciona el contexto completo del ecosistema **Mariscos El Rinco
 | `GET` | `/api/turno/cortes` | Lista los cortes de días anteriores registrados en `cortes_dia`. |
 | `GET` | `/api/turno/cortes/:id` | Detalle financiero y cuentas incluidas de un corte pasado. |
 | `POST` | `/api/turno/cortes/:id/imprimir` | Reimprime el ticket térmico de un corte de día anterior en Point Smart. |
+| `GET` | `/api/eventos` | Lista eventos por filtro (`estado=activos\|historial\|todos`). |
+| `POST` | `/api/eventos` | Crea reservación de evento (`orden` ligada y `anticipo_inicial` opcional). |
+| `GET` | `/api/eventos/:id` | Detalle completo del evento (platillos, anticipos, saldos y regla `-4%` vigente). |
+| `PUT` | `/api/eventos/:id` | Edita datos de reservación (título, fecha/hora, personas, teléfono, notas). |
+| `PATCH` | `/api/eventos/:id/estado` | Alterna estado activo del evento (`Reservado` <-> `En curso`). |
+| `POST` | `/api/eventos/:id/anticipos` | Registra anticipo (`Efectivo`, `Tarjeta` con Point Smart opcional o `Transferencia`). |
+| `POST` | `/api/eventos/:id/liquidar` | Liquida el saldo pendiente del evento (`Efectivo`, `Tarjeta`, `Transferencia`, `Mixto` o `Anticipo`). |
+| `POST` | `/api/eventos/:id/cancelar` | Cancela evento indicando si los anticipos se retienen (`retener`) o reembolsan (`reembolsar`). |
+| `POST` | `/api/eventos/:id/imprimir` | Imprime comprobante de reservación o liquidación del evento en Point Smart. |
 | `POST` | `/api/admin/login` | Inicia sesión admin fijo (`ADMIN_USER` / `ADMIN_PASS`), devuelve token Bearer 24 h. |
 | `GET` | `/api/admin/reporte` | Reporte de ventas (`periodo=dia\|semana\|mes\|rango\|todo`, `desde`, `hasta`). |
 | `GET` | `/api/admin/productos` | Lista todo el catálogo (activos e inactivos) para administración. |

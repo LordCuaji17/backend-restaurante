@@ -12,18 +12,33 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+type AnticipoResumenTurno struct {
+	ID           int     `json:"id"`
+	EventoID     int     `json:"evento_id"`
+	EventoTitulo string  `json:"evento_titulo"`
+	Monto        float64 `json:"monto"`
+	MetodoPago   string  `json:"metodo_pago"`
+	Estado       string  `json:"estado"`
+	Nota         string  `json:"nota"`
+	Fecha        string  `json:"fecha"`
+}
+
 type TurnoActualResponse struct {
-	OrdenesAbiertas   int               `json:"ordenes_abiertas"`
-	OrdenesPagadas    int               `json:"ordenes_pagadas"`
-	OrdenesCanceladas int               `json:"ordenes_canceladas"`
-	TotalVendido      float64           `json:"total_vendido"`
-	TotalPropinas     float64           `json:"total_propinas"`
-	Efectivo          ResumenMetodoPago `json:"efectivo"`
-	Tarjeta           ResumenMetodoPago `json:"tarjeta"`
-	Comedor           ResumenMetodoPago `json:"comedor"`
-	ParaLlevar        ResumenMetodoPago `json:"para_llevar"`
-	UltimoCorte       string            `json:"ultimo_corte"`
-	Ordenes           []OrdenHistorico  `json:"ordenes"`
+	OrdenesAbiertas   int                    `json:"ordenes_abiertas"`
+	OrdenesPagadas    int                    `json:"ordenes_pagadas"`
+	OrdenesCanceladas int                    `json:"ordenes_canceladas"`
+	TotalVendido      float64                `json:"total_vendido"`
+	TotalPropinas     float64                `json:"total_propinas"`
+	Efectivo          ResumenMetodoPago      `json:"efectivo"`
+	Tarjeta           ResumenMetodoPago      `json:"tarjeta"`
+	Transferencia     ResumenMetodoPago      `json:"transferencia"`
+	Comedor           ResumenMetodoPago      `json:"comedor"`
+	ParaLlevar        ResumenMetodoPago      `json:"para_llevar"`
+	Eventos           ResumenMetodoPago      `json:"eventos"`
+	Anticipos         ResumenMetodoPago      `json:"anticipos"`
+	UltimoCorte       string                 `json:"ultimo_corte"`
+	Ordenes           []OrdenHistorico       `json:"ordenes"`
+	AnticiposLista    []AnticipoResumenTurno `json:"anticipos_lista"`
 }
 
 type CerrarDiaRequest struct {
@@ -32,31 +47,38 @@ type CerrarDiaRequest struct {
 }
 
 type CorteResumen struct {
-	ID                int64   `json:"id"`
-	Fecha             string  `json:"fecha"`
-	OrdenesPagadas    int     `json:"ordenes_pagadas"`
-	OrdenesCanceladas int     `json:"ordenes_canceladas"`
-	TotalVendido      float64 `json:"total_vendido"`
-	TotalEfectivo     float64 `json:"total_efectivo"`
-	TotalTarjeta      float64 `json:"total_tarjeta"`
-	TotalPropinas     float64 `json:"total_propinas"`
+	ID                 int64   `json:"id"`
+	Fecha              string  `json:"fecha"`
+	OrdenesPagadas     int     `json:"ordenes_pagadas"`
+	OrdenesCanceladas  int     `json:"ordenes_canceladas"`
+	TotalVendido       float64 `json:"total_vendido"`
+	TotalEfectivo      float64 `json:"total_efectivo"`
+	TotalTarjeta       float64 `json:"total_tarjeta"`
+	TotalTransferencia float64 `json:"total_transferencia"`
+	TotalPropinas      float64 `json:"total_propinas"`
+	TotalAnticipos     float64 `json:"total_anticipos"`
+	CantidadAnticipos  int     `json:"cantidad_anticipos"`
 }
 
 type CorteDetalleResponse struct {
-	ID                int64             `json:"id"`
-	Fecha             string            `json:"fecha"`
-	OrdenesPagadas    int               `json:"ordenes_pagadas"`
-	OrdenesCanceladas int               `json:"ordenes_canceladas"`
-	TotalVendido      float64           `json:"total_vendido"`
-	TotalPropinas     float64           `json:"total_propinas"`
-	Efectivo          ResumenMetodoPago `json:"efectivo"`
-	Tarjeta           ResumenMetodoPago `json:"tarjeta"`
-	Comedor           ResumenMetodoPago `json:"comedor"`
-	ParaLlevar        ResumenMetodoPago `json:"para_llevar"`
-	ComisionTerminal  float64           `json:"comision_terminal"`
-	TarjetaNeto       float64           `json:"tarjeta_neto"`
-	IngresoNetoLibre  float64           `json:"ingreso_neto_libre"`
-	Ordenes           []OrdenHistorico  `json:"ordenes"`
+	ID                int64                  `json:"id"`
+	Fecha             string                 `json:"fecha"`
+	OrdenesPagadas    int                    `json:"ordenes_pagadas"`
+	OrdenesCanceladas int                    `json:"ordenes_canceladas"`
+	TotalVendido      float64                `json:"total_vendido"`
+	TotalPropinas     float64                `json:"total_propinas"`
+	Efectivo          ResumenMetodoPago      `json:"efectivo"`
+	Tarjeta           ResumenMetodoPago      `json:"tarjeta"`
+	Transferencia     ResumenMetodoPago      `json:"transferencia"`
+	Comedor           ResumenMetodoPago      `json:"comedor"`
+	ParaLlevar        ResumenMetodoPago      `json:"para_llevar"`
+	Eventos           ResumenMetodoPago      `json:"eventos"`
+	Anticipos         ResumenMetodoPago      `json:"anticipos"`
+	ComisionTerminal  float64                `json:"comision_terminal"`
+	TarjetaNeto       float64                `json:"tarjeta_neto"`
+	IngresoNetoLibre  float64                `json:"ingreso_neto_libre"`
+	Ordenes           []OrdenHistorico       `json:"ordenes"`
+	AnticiposLista    []AnticipoResumenTurno `json:"anticipos_lista"`
 }
 
 func imprimirPrecuenta(c *gin.Context) {
@@ -150,6 +172,11 @@ func reabrirOrden(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "Solo se pueden reabrir cuentas pagadas"})
 		return
 	}
+	if strings.EqualFold(tipo, "Evento") {
+		tx.Rollback()
+		c.JSON(http.StatusConflict, gin.H{"error": "Los eventos liquidados no se pueden reabrir desde turno"})
+		return
+	}
 	if corteID.Valid {
 		tx.Rollback()
 		c.JSON(http.StatusConflict, gin.H{"error": "Esta cuenta pertenece a un día ya cerrado y no se puede reabrir"})
@@ -236,12 +263,19 @@ func consultarResumenTurno(database *sql.DB) (TurnoActualResponse, error) {
 	dbOffsetMin := obtenerOffsetDBMinutos(database)
 
 	res := TurnoActualResponse{
-		Ordenes: []OrdenHistorico{},
+		Ordenes:        []OrdenHistorico{},
+		AnticiposLista: []AnticipoResumenTurno{},
 	}
 
+	// Las reservaciones futuras ('Reservado') no bloquean el cierre del día actual;
+	// solo cuentan eventos ya iniciados ('En curso') junto con mesas y para llevar abiertas.
 	database.QueryRow(`
-		SELECT COUNT(*) FROM ordenes
-		WHERE estado IN ('Abierta', 'Impresa') AND COALESCE(es_prueba, 0) = 0`).Scan(&res.OrdenesAbiertas)
+		SELECT COUNT(*)
+		FROM ordenes o
+		LEFT JOIN eventos e ON e.orden_id = o.id
+		WHERE o.estado IN ('Abierta', 'Impresa')
+		  AND COALESCE(o.es_prueba, 0) = 0
+		  AND (COALESCE(o.tipo, 'Comedor') != 'Evento' OR e.estado = 'En curso')`).Scan(&res.OrdenesAbiertas)
 
 	var ultimoRaw string
 	if database.QueryRow("SELECT COALESCE(DATE_FORMAT(MAX(fecha_cierre), '%Y-%m-%d %H:%i:%s'), '') FROM cortes_dia").Scan(&ultimoRaw) == nil && ultimoRaw != "" {
@@ -252,9 +286,10 @@ func consultarResumenTurno(database *sql.DB) (TurnoActualResponse, error) {
 		SELECT o.id, COALESCE(o.tipo, 'Comedor'), COALESCE(m.numero_mesa, 0),
 		       COALESCE(o.cliente_nombre, ''), o.estado, COALESCE(o.metodo_pago, ''),
 		       o.total, COALESCE(o.comision, 0), COALESCE(o.propina, 0),
-		       COALESCE(o.pago_efectivo, 0), COALESCE(o.pago_tarjeta, 0),
-		       DATE_FORMAT(o.fecha_creacion, '%Y-%m-%d %H:%i:%s'),
-		       COALESCE(SUM(od.cantidad), 0)
+		       COALESCE(o.pago_efectivo, 0), COALESCE(o.pago_tarjeta, 0), COALESCE(o.pago_transferencia, 0),
+		       DATE_FORMAT(COALESCE(o.fecha_pago, o.fecha_creacion), '%Y-%m-%d %H:%i:%s'),
+		       COALESCE(SUM(od.cantidad), 0),
+		       COALESCE((SELECT SUM(a.monto) FROM evento_anticipos a WHERE a.orden_id = o.id AND a.estado IN ('Activo','Retenido')), 0)
 		FROM ordenes o
 		LEFT JOIN mesas m ON o.mesa_id = m.id
 		LEFT JOIN orden_detalles od ON o.id = od.orden_id
@@ -262,7 +297,8 @@ func consultarResumenTurno(database *sql.DB) (TurnoActualResponse, error) {
 		  AND o.corte_id IS NULL
 		  AND COALESCE(o.es_prueba, 0) = 0
 		GROUP BY o.id, o.tipo, m.numero_mesa, o.cliente_nombre, o.estado, o.metodo_pago,
-		         o.total, o.comision, o.propina, o.pago_efectivo, o.pago_tarjeta, o.fecha_creacion
+		         o.total, o.comision, o.propina, o.pago_efectivo, o.pago_tarjeta, o.pago_transferencia,
+		         o.fecha_pago, o.fecha_creacion
 		ORDER BY o.id DESC`)
 	if err != nil {
 		return res, err
@@ -276,8 +312,8 @@ func consultarResumenTurno(database *sql.DB) (TurnoActualResponse, error) {
 			&ord.ID, &ord.Tipo, &ord.NumeroMesa,
 			&ord.ClienteNombre, &ord.Estado, &ord.MetodoPago,
 			&ord.Total, &ord.Comision, &ord.Propina,
-			&ord.PagoEfectivo, &ord.PagoTarjeta,
-			&fechaRaw, &ord.CantidadItems,
+			&ord.PagoEfectivo, &ord.PagoTarjeta, &ord.PagoTransferencia,
+			&fechaRaw, &ord.CantidadItems, &ord.AnticiposAplicados,
 		); err != nil {
 			continue
 		}
@@ -288,9 +324,10 @@ func consultarResumenTurno(database *sql.DB) (TurnoActualResponse, error) {
 			res.TotalVendido = redondearCentavos(res.TotalVendido + ord.Total)
 			res.TotalPropinas = redondearCentavos(res.TotalPropinas + ord.Propina)
 
-			efec, tarj := resolverMontosPagoOrden(ord.MetodoPago, ord.Total, ord.PagoEfectivo, ord.PagoTarjeta)
+			efec, tarj, trans := resolverMontosPagoOrdenCompleto(ord.MetodoPago, ord.Total, ord.PagoEfectivo, ord.PagoTarjeta, ord.PagoTransferencia)
 			ord.PagoEfectivo = efec
 			ord.PagoTarjeta = tarj
+			ord.PagoTransferencia = trans
 
 			if tarj > 0 {
 				res.Tarjeta.Cantidad++
@@ -300,11 +337,19 @@ func consultarResumenTurno(database *sql.DB) (TurnoActualResponse, error) {
 				res.Efectivo.Cantidad++
 				res.Efectivo.Total = redondearCentavos(res.Efectivo.Total + efec)
 			}
+			if trans > 0 {
+				res.Transferencia.Cantidad++
+				res.Transferencia.Total = redondearCentavos(res.Transferencia.Total + trans)
+			}
 
-			if strings.EqualFold(ord.Tipo, "Para Llevar") {
+			switch {
+			case strings.EqualFold(ord.Tipo, "Para Llevar"):
 				res.ParaLlevar.Cantidad++
 				res.ParaLlevar.Total = redondearCentavos(res.ParaLlevar.Total + ord.Total)
-			} else {
+			case strings.EqualFold(ord.Tipo, "Evento"):
+				res.Eventos.Cantidad++
+				res.Eventos.Total = redondearCentavos(res.Eventos.Total + ord.Total)
+			default:
 				res.Comedor.Cantidad++
 				res.Comedor.Total = redondearCentavos(res.Comedor.Total + ord.Total)
 			}
@@ -313,6 +358,44 @@ func consultarResumenTurno(database *sql.DB) (TurnoActualResponse, error) {
 		}
 
 		res.Ordenes = append(res.Ordenes, ord)
+	}
+
+	antRows, errAnt := database.Query(`
+		SELECT a.id, a.evento_id, e.titulo, a.monto, a.metodo_pago, a.estado, COALESCE(a.nota, ''),
+		       DATE_FORMAT(a.fecha_pago, '%Y-%m-%d %H:%i:%s')
+		FROM evento_anticipos a
+		JOIN eventos e ON a.evento_id = e.id
+		WHERE a.corte_id IS NULL
+		  AND a.estado IN ('Activo', 'Retenido')
+		  AND COALESCE(a.es_prueba, 0) = 0
+		ORDER BY a.id DESC`)
+	if errAnt == nil {
+		defer antRows.Close()
+		for antRows.Next() {
+			var ant AnticipoResumenTurno
+			var fechaRaw string
+			if antRows.Scan(&ant.ID, &ant.EventoID, &ant.EventoTitulo, &ant.Monto, &ant.MetodoPago, &ant.Estado, &ant.Nota, &fechaRaw) != nil {
+				continue
+			}
+			ant.Fecha = formatearFechaDesdeDB(fechaRaw, dbOffsetMin, loc)
+			res.AnticiposLista = append(res.AnticiposLista, ant)
+			res.Anticipos.Cantidad++
+			res.Anticipos.Total = redondearCentavos(res.Anticipos.Total + ant.Monto)
+			res.TotalVendido = redondearCentavos(res.TotalVendido + ant.Monto)
+			res.Eventos.Total = redondearCentavos(res.Eventos.Total + ant.Monto)
+
+			switch strings.ToLower(strings.TrimSpace(ant.MetodoPago)) {
+			case "tarjeta":
+				res.Tarjeta.Cantidad++
+				res.Tarjeta.Total = redondearCentavos(res.Tarjeta.Total + ant.Monto)
+			case "transferencia":
+				res.Transferencia.Cantidad++
+				res.Transferencia.Total = redondearCentavos(res.Transferencia.Total + ant.Monto)
+			default:
+				res.Efectivo.Cantidad++
+				res.Efectivo.Total = redondearCentavos(res.Efectivo.Total + ant.Monto)
+			}
+		}
 	}
 
 	return res, nil
@@ -349,8 +432,8 @@ func cerrarDia(c *gin.Context) {
 		})
 		return
 	}
-	if resumen.OrdenesPagadas == 0 && resumen.OrdenesCanceladas == 0 {
-		c.JSON(http.StatusConflict, gin.H{"error": "No hay cuentas en el turno actual para cerrar el día"})
+	if resumen.OrdenesPagadas == 0 && resumen.OrdenesCanceladas == 0 && resumen.Anticipos.Cantidad == 0 {
+		c.JSON(http.StatusConflict, gin.H{"error": "No hay cuentas ni anticipos en el turno actual para cerrar el día"})
 		return
 	}
 
@@ -361,10 +444,15 @@ func cerrarDia(c *gin.Context) {
 	}
 
 	ins, err := tx.Exec(`
-		INSERT INTO cortes_dia (ordenes_pagadas, ordenes_canceladas, total_vendido, total_efectivo, total_tarjeta, total_propinas)
-		VALUES (?, ?, ?, ?, ?, ?)`,
+		INSERT INTO cortes_dia (
+			ordenes_pagadas, ordenes_canceladas, total_vendido,
+			total_efectivo, total_tarjeta, total_transferencia,
+			total_propinas, total_anticipos, cantidad_anticipos
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		resumen.OrdenesPagadas, resumen.OrdenesCanceladas, resumen.TotalVendido,
-		resumen.Efectivo.Total, resumen.Tarjeta.Total, resumen.TotalPropinas,
+		resumen.Efectivo.Total, resumen.Tarjeta.Total, resumen.Transferencia.Total,
+		resumen.TotalPropinas, resumen.Anticipos.Total, resumen.Anticipos.Cantidad,
 	)
 	if err != nil {
 		tx.Rollback()
@@ -384,6 +472,17 @@ func cerrarDia(c *gin.Context) {
 		return
 	}
 
+	if _, err := tx.Exec(`
+		UPDATE evento_anticipos
+		SET corte_id = ?
+		WHERE corte_id IS NULL
+		  AND estado IN ('Activo', 'Retenido')
+		  AND COALESCE(es_prueba, 0) = 0`, corteID); err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron cerrar los anticipos del turno"})
+		return
+	}
+
 	if err := tx.Commit(); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo confirmar el cierre del día"})
 		return
@@ -392,16 +491,21 @@ func cerrarDia(c *gin.Context) {
 	var ticketErr string
 	if imprimir {
 		ticketText := formatearTicketCorteDia(corteID, ResumenCorteTicket{
-			OrdenesPagadas:    resumen.OrdenesPagadas,
-			OrdenesCanceladas: resumen.OrdenesCanceladas,
-			TotalVendido:      resumen.TotalVendido,
-			EfectivoCant:      resumen.Efectivo.Cantidad,
-			EfectivoTotal:     resumen.Efectivo.Total,
-			TarjetaCant:       resumen.Tarjeta.Cantidad,
-			TarjetaTotal:      resumen.Tarjeta.Total,
-			ComedorTotal:      resumen.Comedor.Total,
-			ParaLlevarTotal:   resumen.ParaLlevar.Total,
-			TotalPropinas:     resumen.TotalPropinas,
+			OrdenesPagadas:     resumen.OrdenesPagadas,
+			OrdenesCanceladas:  resumen.OrdenesCanceladas,
+			TotalVendido:       resumen.TotalVendido,
+			EfectivoCant:       resumen.Efectivo.Cantidad,
+			EfectivoTotal:      resumen.Efectivo.Total,
+			TarjetaCant:        resumen.Tarjeta.Cantidad,
+			TarjetaTotal:       resumen.Tarjeta.Total,
+			TransferenciaCant:  resumen.Transferencia.Cantidad,
+			TransferenciaTotal: resumen.Transferencia.Total,
+			ComedorTotal:       resumen.Comedor.Total,
+			ParaLlevarTotal:    resumen.ParaLlevar.Total,
+			EventosTotal:       resumen.Eventos.Total,
+			AnticiposCant:      resumen.Anticipos.Cantidad,
+			AnticiposTotal:     resumen.Anticipos.Total,
+			TotalPropinas:      resumen.TotalPropinas,
 		}, time.Now().In(zonaMexico()))
 		if err := enviarImpresionPoint(fmt.Sprintf("corte-%d", corteID), ticketText); err != nil {
 			ticketErr = err.Error()
@@ -433,7 +537,8 @@ func consultarDetalleCorte(database *sql.DB, corteID int64) (CorteDetalleRespons
 	dbOffsetMin := obtenerOffsetDBMinutos(database)
 
 	res := CorteDetalleResponse{
-		Ordenes: []OrdenHistorico{},
+		Ordenes:        []OrdenHistorico{},
+		AnticiposLista: []AnticipoResumenTurno{},
 	}
 
 	var fechaRaw string
@@ -441,13 +546,17 @@ func consultarDetalleCorte(database *sql.DB, corteID int64) (CorteDetalleRespons
 		SELECT id, DATE_FORMAT(fecha_cierre, '%Y-%m-%d %H:%i:%s'),
 		       COALESCE(ordenes_pagadas, 0), COALESCE(ordenes_canceladas, 0),
 		       COALESCE(total_vendido, 0), COALESCE(total_efectivo, 0),
-		       COALESCE(total_tarjeta, 0), COALESCE(total_propinas, 0)
+		       COALESCE(total_tarjeta, 0), COALESCE(total_transferencia, 0),
+		       COALESCE(total_propinas, 0), COALESCE(total_anticipos, 0),
+		       COALESCE(cantidad_anticipos, 0)
 		FROM cortes_dia
 		WHERE id = ?`, corteID).Scan(
 		&res.ID, &fechaRaw,
 		&res.OrdenesPagadas, &res.OrdenesCanceladas,
 		&res.TotalVendido, &res.Efectivo.Total,
-		&res.Tarjeta.Total, &res.TotalPropinas,
+		&res.Tarjeta.Total, &res.Transferencia.Total,
+		&res.TotalPropinas, &res.Anticipos.Total,
+		&res.Anticipos.Cantidad,
 	)
 	if err != nil {
 		return res, time.Time{}, err
@@ -460,10 +569,11 @@ func consultarDetalleCorte(database *sql.DB, corteID int64) (CorteDetalleRespons
 		SELECT o.id, COALESCE(o.tipo, 'Comedor'), COALESCE(m.numero_mesa, 0),
 		       COALESCE(o.cliente_nombre, ''), o.estado, COALESCE(o.metodo_pago, ''),
 		       o.total, COALESCE(o.comision, 0), COALESCE(o.propina, 0),
-		       COALESCE(o.pago_efectivo, 0), COALESCE(o.pago_tarjeta, 0),
-		       DATE_FORMAT(o.fecha_creacion, '%Y-%m-%d %H:%i:%s'),
+		       COALESCE(o.pago_efectivo, 0), COALESCE(o.pago_tarjeta, 0), COALESCE(o.pago_transferencia, 0),
+		       DATE_FORMAT(COALESCE(o.fecha_pago, o.fecha_creacion), '%Y-%m-%d %H:%i:%s'),
 		       COALESCE(SUM(od.cantidad), 0),
-		       COALESCE(SUM(od.subtotal), 0)
+		       COALESCE(SUM(od.subtotal), 0),
+		       COALESCE((SELECT SUM(a.monto) FROM evento_anticipos a WHERE a.orden_id = o.id AND a.estado IN ('Activo','Retenido')), 0)
 		FROM ordenes o
 		LEFT JOIN mesas m ON o.mesa_id = m.id
 		LEFT JOIN orden_detalles od ON o.id = od.orden_id
@@ -471,7 +581,8 @@ func consultarDetalleCorte(database *sql.DB, corteID int64) (CorteDetalleRespons
 		  AND o.estado IN ('Pagada', 'Cancelada')
 		  AND COALESCE(o.es_prueba, 0) = 0
 		GROUP BY o.id, o.tipo, m.numero_mesa, o.cliente_nombre, o.estado, o.metodo_pago,
-		         o.total, o.comision, o.propina, o.pago_efectivo, o.pago_tarjeta, o.fecha_creacion
+		         o.total, o.comision, o.propina, o.pago_efectivo, o.pago_tarjeta, o.pago_transferencia,
+		         o.fecha_pago, o.fecha_creacion
 		ORDER BY o.id DESC`, corteID)
 	if err != nil {
 		return res, fechaCierre, err
@@ -485,25 +596,30 @@ func consultarDetalleCorte(database *sql.DB, corteID int64) (CorteDetalleRespons
 			&ord.ID, &ord.Tipo, &ord.NumeroMesa,
 			&ord.ClienteNombre, &ord.Estado, &ord.MetodoPago,
 			&ord.Total, &ord.Comision, &ord.Propina,
-			&ord.PagoEfectivo, &ord.PagoTarjeta,
-			&fechaOrdRaw, &ord.CantidadItems, &ord.SubtotalMenu,
+			&ord.PagoEfectivo, &ord.PagoTarjeta, &ord.PagoTransferencia,
+			&fechaOrdRaw, &ord.CantidadItems, &ord.SubtotalMenu, &ord.AnticiposAplicados,
 		); err != nil {
 			continue
 		}
 		ord.Fecha = formatearFechaDesdeDB(fechaOrdRaw, dbOffsetMin, loc)
 
 		if ord.Estado == "Pagada" {
-			efec, tarj := resolverMontosPagoOrden(ord.MetodoPago, ord.Total, ord.PagoEfectivo, ord.PagoTarjeta)
+			efec, tarj, trans := resolverMontosPagoOrdenCompleto(ord.MetodoPago, ord.Total, ord.PagoEfectivo, ord.PagoTarjeta, ord.PagoTransferencia)
 			ord.PagoEfectivo = efec
 			ord.PagoTarjeta = tarj
+			ord.PagoTransferencia = trans
 			if tarj > 0 {
 				res.Tarjeta.Cantidad++
 				ord.ComisionTerminal = redondearCentavos(tarj * tasaComisionTerminalMP)
 			}
+			if trans > 0 {
+				res.Transferencia.Cantidad++
+			}
 			if efec > 0 {
 				res.Efectivo.Cantidad++
-				if ord.SubtotalMenu > 0 {
-					desc := redondearCentavos(ord.SubtotalMenu + ord.Propina + ord.Comision - ord.Total)
+				baseMenu := math.Max(0, ord.SubtotalMenu-ord.AnticiposAplicados)
+				if baseMenu > 0 {
+					desc := redondearCentavos(baseMenu + ord.Propina + ord.Comision - ord.Total)
 					if desc > 0 {
 						ord.DescuentoEfectivo = desc
 					}
@@ -511,10 +627,14 @@ func consultarDetalleCorte(database *sql.DB, corteID int64) (CorteDetalleRespons
 			}
 			ord.IngresoNeto = redondearCentavos(ord.Total - ord.ComisionTerminal)
 
-			if strings.EqualFold(ord.Tipo, "Para Llevar") {
+			switch {
+			case strings.EqualFold(ord.Tipo, "Para Llevar"):
 				res.ParaLlevar.Cantidad++
 				res.ParaLlevar.Total = redondearCentavos(res.ParaLlevar.Total + ord.Total)
-			} else {
+			case strings.EqualFold(ord.Tipo, "Evento"):
+				res.Eventos.Cantidad++
+				res.Eventos.Total = redondearCentavos(res.Eventos.Total + ord.Total)
+			default:
 				res.Comedor.Cantidad++
 				res.Comedor.Total = redondearCentavos(res.Comedor.Total + ord.Total)
 			}
@@ -523,9 +643,51 @@ func consultarDetalleCorte(database *sql.DB, corteID int64) (CorteDetalleRespons
 		res.Ordenes = append(res.Ordenes, ord)
 	}
 
+	antRows, errAnt := database.Query(`
+		SELECT a.id, a.evento_id, e.titulo, a.monto, a.metodo_pago, a.estado, COALESCE(a.nota, ''),
+		       DATE_FORMAT(a.fecha_pago, '%Y-%m-%d %H:%i:%s')
+		FROM evento_anticipos a
+		JOIN eventos e ON a.evento_id = e.id
+		WHERE a.corte_id = ?
+		  AND a.estado IN ('Activo', 'Retenido')
+		  AND COALESCE(a.es_prueba, 0) = 0
+		ORDER BY a.id DESC`, corteID)
+	if errAnt == nil {
+		defer antRows.Close()
+		var sumaAnt float64
+		var cantAnt int
+		for antRows.Next() {
+			var ant AnticipoResumenTurno
+			var fechaAntRaw string
+			if antRows.Scan(&ant.ID, &ant.EventoID, &ant.EventoTitulo, &ant.Monto, &ant.MetodoPago, &ant.Estado, &ant.Nota, &fechaAntRaw) != nil {
+				continue
+			}
+			ant.Fecha = formatearFechaDesdeDB(fechaAntRaw, dbOffsetMin, loc)
+			res.AnticiposLista = append(res.AnticiposLista, ant)
+			cantAnt++
+			sumaAnt = redondearCentavos(sumaAnt + ant.Monto)
+			res.Eventos.Total = redondearCentavos(res.Eventos.Total + ant.Monto)
+
+			switch strings.ToLower(strings.TrimSpace(ant.MetodoPago)) {
+			case "tarjeta":
+				res.Tarjeta.Cantidad++
+			case "transferencia":
+				res.Transferencia.Cantidad++
+			default:
+				res.Efectivo.Cantidad++
+			}
+		}
+		if res.Anticipos.Cantidad == 0 && cantAnt > 0 {
+			res.Anticipos.Cantidad = cantAnt
+		}
+		if res.Anticipos.Total == 0 && sumaAnt > 0 {
+			res.Anticipos.Total = sumaAnt
+		}
+	}
+
 	res.ComisionTerminal = redondearCentavos(res.Tarjeta.Total * tasaComisionTerminalMP)
 	res.TarjetaNeto = redondearCentavos(res.Tarjeta.Total - res.ComisionTerminal)
-	res.IngresoNetoLibre = math.Max(0, redondearCentavos(res.Efectivo.Total+res.TarjetaNeto-res.TotalPropinas))
+	res.IngresoNetoLibre = math.Max(0, redondearCentavos(res.Efectivo.Total+res.TarjetaNeto+res.Transferencia.Total-res.TotalPropinas))
 
 	return res, fechaCierre, nil
 }
@@ -548,7 +710,9 @@ func getCortesAnteriores(c *gin.Context) {
 		SELECT id, DATE_FORMAT(fecha_cierre, '%Y-%m-%d %H:%i:%s'),
 		       COALESCE(ordenes_pagadas, 0), COALESCE(ordenes_canceladas, 0),
 		       COALESCE(total_vendido, 0), COALESCE(total_efectivo, 0),
-		       COALESCE(total_tarjeta, 0), COALESCE(total_propinas, 0)
+		       COALESCE(total_tarjeta, 0), COALESCE(total_transferencia, 0),
+		       COALESCE(total_propinas, 0), COALESCE(total_anticipos, 0),
+		       COALESCE(cantidad_anticipos, 0)
 		FROM cortes_dia
 		ORDER BY id DESC
 		LIMIT ?`, limit)
@@ -566,7 +730,9 @@ func getCortesAnteriores(c *gin.Context) {
 			&ct.ID, &fechaRaw,
 			&ct.OrdenesPagadas, &ct.OrdenesCanceladas,
 			&ct.TotalVendido, &ct.TotalEfectivo,
-			&ct.TotalTarjeta, &ct.TotalPropinas,
+			&ct.TotalTarjeta, &ct.TotalTransferencia,
+			&ct.TotalPropinas, &ct.TotalAnticipos,
+			&ct.CantidadAnticipos,
 		); err != nil {
 			continue
 		}
@@ -615,16 +781,21 @@ func reimprimirCorte(c *gin.Context) {
 	}
 
 	ticketText := formatearTicketCorteDia(corteID, ResumenCorteTicket{
-		OrdenesPagadas:    detalle.OrdenesPagadas,
-		OrdenesCanceladas: detalle.OrdenesCanceladas,
-		TotalVendido:      detalle.TotalVendido,
-		EfectivoCant:      detalle.Efectivo.Cantidad,
-		EfectivoTotal:     detalle.Efectivo.Total,
-		TarjetaCant:       detalle.Tarjeta.Cantidad,
-		TarjetaTotal:      detalle.Tarjeta.Total,
-		ComedorTotal:      detalle.Comedor.Total,
-		ParaLlevarTotal:   detalle.ParaLlevar.Total,
-		TotalPropinas:     detalle.TotalPropinas,
+		OrdenesPagadas:     detalle.OrdenesPagadas,
+		OrdenesCanceladas:  detalle.OrdenesCanceladas,
+		TotalVendido:       detalle.TotalVendido,
+		EfectivoCant:       detalle.Efectivo.Cantidad,
+		EfectivoTotal:      detalle.Efectivo.Total,
+		TarjetaCant:        detalle.Tarjeta.Cantidad,
+		TarjetaTotal:       detalle.Tarjeta.Total,
+		TransferenciaCant:  detalle.Transferencia.Cantidad,
+		TransferenciaTotal: detalle.Transferencia.Total,
+		ComedorTotal:       detalle.Comedor.Total,
+		ParaLlevarTotal:    detalle.ParaLlevar.Total,
+		EventosTotal:       detalle.Eventos.Total,
+		AnticiposCant:      detalle.Anticipos.Cantidad,
+		AnticiposTotal:     detalle.Anticipos.Total,
+		TotalPropinas:      detalle.TotalPropinas,
 	}, fechaCierre)
 
 	if err := enviarImpresionPoint(fmt.Sprintf("corte-%d-reimp", corteID), ticketText); err != nil {

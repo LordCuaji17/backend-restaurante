@@ -62,50 +62,56 @@ type TopProductoReporte struct {
 }
 
 type OrdenHistorico struct {
-	ID                int     `json:"id"`
-	Tipo              string  `json:"tipo"`
-	NumeroMesa        int     `json:"numero_mesa"`
-	ClienteNombre     string  `json:"cliente_nombre"`
-	Estado            string  `json:"estado"`
-	MetodoPago        string  `json:"metodo_pago"`
-	Total             float64 `json:"total"`
-	Comision          float64 `json:"comision"`
-	Propina           float64 `json:"propina"`
-	PagoEfectivo      float64 `json:"pago_efectivo"`
-	PagoTarjeta       float64 `json:"pago_tarjeta"`
-	SubtotalMenu      float64 `json:"subtotal_menu"`
-	DescuentoEfectivo float64 `json:"descuento_efectivo"`
-	ComisionTerminal  float64 `json:"comision_terminal"`
-	IngresoNeto       float64 `json:"ingreso_neto"`
-	Fecha             string  `json:"fecha"`
-	CantidadItems     int     `json:"cantidad_items"`
+	ID                 int     `json:"id"`
+	Tipo               string  `json:"tipo"`
+	NumeroMesa         int     `json:"numero_mesa"`
+	ClienteNombre      string  `json:"cliente_nombre"`
+	Estado             string  `json:"estado"`
+	MetodoPago         string  `json:"metodo_pago"`
+	Total              float64 `json:"total"`
+	Comision           float64 `json:"comision"`
+	Propina            float64 `json:"propina"`
+	PagoEfectivo       float64 `json:"pago_efectivo"`
+	PagoTarjeta        float64 `json:"pago_tarjeta"`
+	PagoTransferencia  float64 `json:"pago_transferencia"`
+	AnticiposAplicados float64 `json:"anticipos_aplicados"`
+	SubtotalMenu       float64 `json:"subtotal_menu"`
+	DescuentoEfectivo  float64 `json:"descuento_efectivo"`
+	ComisionTerminal   float64 `json:"comision_terminal"`
+	IngresoNeto        float64 `json:"ingreso_neto"`
+	Fecha              string  `json:"fecha"`
+	CantidadItems      int     `json:"cantidad_items"`
 }
 
 type ReporteVentasResponse struct {
-	Periodo                string               `json:"periodo"`
-	Etiqueta               string               `json:"etiqueta"`
-	Desde                  string               `json:"desde"`
-	Hasta                  string               `json:"hasta"`
-	TotalVendido           float64              `json:"total_vendido"`
-	TotalConsumoBase       float64              `json:"total_consumo_base"`
-	TotalPropinas          float64              `json:"total_propinas"`
-	TotalAjusteTarjeta     float64              `json:"total_ajuste_tarjeta"`
-	TotalMenuBruto         float64              `json:"total_menu_bruto"`
-	TotalDescuentoEfectivo float64              `json:"total_descuento_efectivo"`
-	TotalComisionTerminal  float64              `json:"total_comision_terminal"`
-	TarjetaNeto            float64              `json:"tarjeta_neto"`
-	IngresoNetoTotal       float64              `json:"ingreso_neto_total"`
-	IngresoNetoNegocio     float64              `json:"ingreso_neto_negocio"`
-	OrdenesPagadas         int                  `json:"ordenes_pagadas"`
-	OrdenesCanceladas      int                  `json:"ordenes_canceladas"`
-	OrdenesPrueba          int                  `json:"ordenes_prueba"`
-	TicketPromedio         float64              `json:"ticket_promedio"`
-	Efectivo               ResumenMetodoPago    `json:"efectivo"`
-	Tarjeta                ResumenMetodoPago    `json:"tarjeta"`
-	Comedor                ResumenMetodoPago    `json:"comedor"`
-	ParaLlevar             ResumenMetodoPago    `json:"para_llevar"`
-	TopProductos           []TopProductoReporte `json:"top_productos"`
-	Ordenes                []OrdenHistorico     `json:"ordenes"`
+	Periodo                string                 `json:"periodo"`
+	Etiqueta               string                 `json:"etiqueta"`
+	Desde                  string                 `json:"desde"`
+	Hasta                  string                 `json:"hasta"`
+	TotalVendido           float64                `json:"total_vendido"`
+	TotalConsumoBase       float64                `json:"total_consumo_base"`
+	TotalPropinas          float64                `json:"total_propinas"`
+	TotalAjusteTarjeta     float64                `json:"total_ajuste_tarjeta"`
+	TotalMenuBruto         float64                `json:"total_menu_bruto"`
+	TotalDescuentoEfectivo float64                `json:"total_descuento_efectivo"`
+	TotalComisionTerminal  float64                `json:"total_comision_terminal"`
+	TarjetaNeto            float64                `json:"tarjeta_neto"`
+	IngresoNetoTotal       float64                `json:"ingreso_neto_total"`
+	IngresoNetoNegocio     float64                `json:"ingreso_neto_negocio"`
+	OrdenesPagadas         int                    `json:"ordenes_pagadas"`
+	OrdenesCanceladas      int                    `json:"ordenes_canceladas"`
+	OrdenesPrueba          int                    `json:"ordenes_prueba"`
+	TicketPromedio         float64                `json:"ticket_promedio"`
+	Efectivo               ResumenMetodoPago      `json:"efectivo"`
+	Tarjeta                ResumenMetodoPago      `json:"tarjeta"`
+	Transferencia          ResumenMetodoPago      `json:"transferencia"`
+	Comedor                ResumenMetodoPago      `json:"comedor"`
+	ParaLlevar             ResumenMetodoPago      `json:"para_llevar"`
+	Eventos                ResumenMetodoPago      `json:"eventos"`
+	Anticipos              ResumenMetodoPago      `json:"anticipos"`
+	TopProductos           []TopProductoReporte   `json:"top_productos"`
+	Ordenes                []OrdenHistorico       `json:"ordenes"`
+	AnticiposLista         []AnticipoResumenTurno `json:"anticipos_lista"`
 }
 
 func credencialesAdmin() (string, string) {
@@ -307,7 +313,9 @@ func formatearFechaDesdeDB(rawFecha string, dbOffsetMin int, loc *time.Location)
 func acumularOrdenEnReporte(rep *ReporteVentasResponse, ord *OrdenHistorico) {
 	if ord.Estado == "Pagada" {
 		subtotalMenu := ord.SubtotalMenu
-		if subtotalMenu <= 0 {
+		if subtotalMenu > 0 && ord.AnticiposAplicados > 0 {
+			subtotalMenu = math.Max(0, subtotalMenu-ord.AnticiposAplicados)
+		} else if subtotalMenu <= 0 {
 			subtotalMenu = math.Max(0, ord.Total-ord.Propina-ord.Comision)
 		}
 		ord.SubtotalMenu = redondearCentavos(subtotalMenu)
@@ -318,9 +326,10 @@ func acumularOrdenEnReporte(rep *ReporteVentasResponse, ord *OrdenHistorico) {
 		rep.TotalPropinas = redondearCentavos(rep.TotalPropinas + ord.Propina)
 		rep.TotalAjusteTarjeta = redondearCentavos(rep.TotalAjusteTarjeta + ord.Comision)
 
-		efec, tarj := resolverMontosPagoOrden(ord.MetodoPago, ord.Total, ord.PagoEfectivo, ord.PagoTarjeta)
+		efec, tarj, trans := resolverMontosPagoOrdenCompleto(ord.MetodoPago, ord.Total, ord.PagoEfectivo, ord.PagoTarjeta, ord.PagoTransferencia)
 		ord.PagoEfectivo = efec
 		ord.PagoTarjeta = tarj
+		ord.PagoTransferencia = trans
 		ord.ComisionTerminal = 0
 
 		if tarj > 0 {
@@ -338,6 +347,11 @@ func acumularOrdenEnReporte(rep *ReporteVentasResponse, ord *OrdenHistorico) {
 			rep.Efectivo.Total = redondearCentavos(rep.Efectivo.Total + efec)
 		}
 
+		if trans > 0 {
+			rep.Transferencia.Cantidad++
+			rep.Transferencia.Total = redondearCentavos(rep.Transferencia.Total + trans)
+		}
+
 		desc := 0.0
 		if efec > 0 {
 			desc = redondearCentavos(ord.SubtotalMenu + ord.Propina + ord.Comision - ord.Total)
@@ -349,10 +363,14 @@ func acumularOrdenEnReporte(rep *ReporteVentasResponse, ord *OrdenHistorico) {
 		rep.TotalDescuentoEfectivo = redondearCentavos(rep.TotalDescuentoEfectivo + desc)
 		ord.IngresoNeto = redondearCentavos(ord.Total - ord.ComisionTerminal)
 
-		if strings.EqualFold(ord.Tipo, "Para Llevar") {
+		switch {
+		case strings.EqualFold(ord.Tipo, "Para Llevar"):
 			rep.ParaLlevar.Cantidad++
 			rep.ParaLlevar.Total = redondearCentavos(rep.ParaLlevar.Total + ord.Total)
-		} else {
+		case strings.EqualFold(ord.Tipo, "Evento"):
+			rep.Eventos.Cantidad++
+			rep.Eventos.Total = redondearCentavos(rep.Eventos.Total + ord.Total)
+		default:
 			rep.Comedor.Cantidad++
 			rep.Comedor.Total = redondearCentavos(rep.Comedor.Total + ord.Total)
 		}
@@ -361,8 +379,36 @@ func acumularOrdenEnReporte(rep *ReporteVentasResponse, ord *OrdenHistorico) {
 	}
 }
 
+func acumularAnticipoEnReporte(rep *ReporteVentasResponse, ant AnticipoResumenTurno) {
+	if ant.Monto <= 0 {
+		return
+	}
+	monto := redondearCentavos(ant.Monto)
+	rep.Anticipos.Cantidad++
+	rep.Anticipos.Total = redondearCentavos(rep.Anticipos.Total + monto)
+	rep.TotalVendido = redondearCentavos(rep.TotalVendido + monto)
+	rep.TotalMenuBruto = redondearCentavos(rep.TotalMenuBruto + monto)
+	rep.Eventos.Total = redondearCentavos(rep.Eventos.Total + monto)
+
+	switch strings.ToLower(strings.TrimSpace(ant.MetodoPago)) {
+	case "tarjeta":
+		comision := redondearCentavos(monto * tasaComisionTerminalMP)
+		tarjetaNeta := redondearCentavos(monto - comision)
+		rep.Tarjeta.Cantidad++
+		rep.Tarjeta.Total = redondearCentavos(rep.Tarjeta.Total + monto)
+		rep.TotalComisionTerminal = redondearCentavos(rep.TotalComisionTerminal + comision)
+		rep.TarjetaNeto = redondearCentavos(rep.TarjetaNeto + tarjetaNeta)
+	case "transferencia":
+		rep.Transferencia.Cantidad++
+		rep.Transferencia.Total = redondearCentavos(rep.Transferencia.Total + monto)
+	default:
+		rep.Efectivo.Cantidad++
+		rep.Efectivo.Total = redondearCentavos(rep.Efectivo.Total + monto)
+	}
+}
+
 func finalizarCalculosReporte(rep *ReporteVentasResponse) {
-	rep.IngresoNetoTotal = redondearCentavos(rep.Efectivo.Total + rep.TarjetaNeto)
+	rep.IngresoNetoTotal = redondearCentavos(rep.Efectivo.Total + rep.TarjetaNeto + rep.Transferencia.Total)
 	rep.IngresoNetoNegocio = redondearCentavos(rep.IngresoNetoTotal - rep.TotalPropinas)
 	if rep.IngresoNetoNegocio < 0 {
 		rep.IngresoNetoNegocio = 0
@@ -393,38 +439,45 @@ func adminGetReporte(c *gin.Context) {
 
 	dbOffsetMin := obtenerOffsetDBMinutos(db)
 	filtroSQL := ""
+	filtroTopSQL := ""
+	filtroAntSQL := ""
 	var args []interface{}
 	if usarFiltro {
 		inicioDB := inicioUTC.Add(time.Duration(dbOffsetMin) * time.Minute).Format("2006-01-02 15:04:05")
 		finDB := finUTC.Add(time.Duration(dbOffsetMin) * time.Minute).Format("2006-01-02 15:04:05")
-		filtroSQL = " AND o.fecha_creacion >= ? AND o.fecha_creacion < ?"
+		filtroSQL = " AND COALESCE(o.fecha_pago, o.fecha_creacion) >= ? AND COALESCE(o.fecha_pago, o.fecha_creacion) < ?"
+		filtroTopSQL = filtroSQL
+		filtroAntSQL = " AND a.fecha_pago >= ? AND a.fecha_pago < ?"
 		args = append(args, inicioDB, finDB)
 	}
 
 	rep := ReporteVentasResponse{
-		Periodo:      periodo,
-		Etiqueta:     etiqueta,
-		Desde:        desdeOut,
-		Hasta:        hastaOut,
-		TopProductos: []TopProductoReporte{},
-		Ordenes:      []OrdenHistorico{},
+		Periodo:        periodo,
+		Etiqueta:       etiqueta,
+		Desde:          desdeOut,
+		Hasta:          hastaOut,
+		TopProductos:   []TopProductoReporte{},
+		Ordenes:        []OrdenHistorico{},
+		AnticiposLista: []AnticipoResumenTurno{},
 	}
 
 	queryOrdenes := `
 		SELECT o.id, COALESCE(o.tipo, 'Comedor'), COALESCE(m.numero_mesa, 0),
 		       COALESCE(o.cliente_nombre, ''), o.estado, COALESCE(o.metodo_pago, ''),
 		       o.total, COALESCE(o.comision, 0), COALESCE(o.propina, 0),
-		       COALESCE(o.pago_efectivo, 0), COALESCE(o.pago_tarjeta, 0),
-		       DATE_FORMAT(o.fecha_creacion, '%Y-%m-%d %H:%i:%s'),
+		       COALESCE(o.pago_efectivo, 0), COALESCE(o.pago_tarjeta, 0), COALESCE(o.pago_transferencia, 0),
+		       DATE_FORMAT(COALESCE(o.fecha_pago, o.fecha_creacion), '%Y-%m-%d %H:%i:%s'),
 		       COALESCE(SUM(od.cantidad), 0),
-		       COALESCE(SUM(od.subtotal), 0)
+		       COALESCE(SUM(od.subtotal), 0),
+		       COALESCE((SELECT SUM(a.monto) FROM evento_anticipos a WHERE a.orden_id = o.id AND a.estado IN ('Activo','Retenido')), 0)
 		FROM ordenes o
 		LEFT JOIN mesas m ON o.mesa_id = m.id
 		LEFT JOIN orden_detalles od ON o.id = od.orden_id
 		WHERE o.estado IN ('Pagada', 'Cancelada')
 		  AND COALESCE(o.es_prueba, 0) = 0` + filtroSQL + `
 		GROUP BY o.id, o.tipo, m.numero_mesa, o.cliente_nombre, o.estado, o.metodo_pago,
-		         o.total, o.comision, o.propina, o.pago_efectivo, o.pago_tarjeta, o.fecha_creacion
+		         o.total, o.comision, o.propina, o.pago_efectivo, o.pago_tarjeta, o.pago_transferencia,
+		         o.fecha_pago, o.fecha_creacion
 		ORDER BY o.id DESC`
 
 	rows, err := db.Query(queryOrdenes, args...)
@@ -441,8 +494,8 @@ func adminGetReporte(c *gin.Context) {
 			&ord.ID, &ord.Tipo, &ord.NumeroMesa,
 			&ord.ClienteNombre, &ord.Estado, &ord.MetodoPago,
 			&ord.Total, &ord.Comision, &ord.Propina,
-			&ord.PagoEfectivo, &ord.PagoTarjeta,
-			&fechaRaw, &ord.CantidadItems, &ord.SubtotalMenu,
+			&ord.PagoEfectivo, &ord.PagoTarjeta, &ord.PagoTransferencia,
+			&fechaRaw, &ord.CantidadItems, &ord.SubtotalMenu, &ord.AnticiposAplicados,
 		); err != nil {
 			continue
 		}
@@ -455,6 +508,30 @@ func adminGetReporte(c *gin.Context) {
 		}
 	}
 
+	queryAnt := `
+		SELECT a.id, a.evento_id, e.titulo, a.monto, a.metodo_pago, a.estado, COALESCE(a.nota, ''),
+		       DATE_FORMAT(a.fecha_pago, '%Y-%m-%d %H:%i:%s')
+		FROM evento_anticipos a
+		JOIN eventos e ON a.evento_id = e.id
+		WHERE a.estado IN ('Activo', 'Retenido')
+		  AND COALESCE(a.es_prueba, 0) = 0` + filtroAntSQL + `
+		ORDER BY a.id DESC`
+	if antRows, errAnt := db.Query(queryAnt, args...); errAnt == nil {
+		defer antRows.Close()
+		for antRows.Next() {
+			var ant AnticipoResumenTurno
+			var fechaRaw string
+			if antRows.Scan(&ant.ID, &ant.EventoID, &ant.EventoTitulo, &ant.Monto, &ant.MetodoPago, &ant.Estado, &ant.Nota, &fechaRaw) != nil {
+				continue
+			}
+			ant.Fecha = formatearFechaDesdeDB(fechaRaw, dbOffsetMin, loc)
+			acumularAnticipoEnReporte(&rep, ant)
+			if len(rep.AnticiposLista) < 200 {
+				rep.AnticiposLista = append(rep.AnticiposLista, ant)
+			}
+		}
+	}
+
 	finalizarCalculosReporte(&rep)
 
 	queryTop := `
@@ -464,7 +541,7 @@ func adminGetReporte(c *gin.Context) {
 		JOIN ordenes o ON od.orden_id = o.id
 		JOIN productos p ON od.producto_id = p.id
 		WHERE o.estado = 'Pagada'
-		  AND COALESCE(o.es_prueba, 0) = 0` + filtroSQL + `
+		  AND COALESCE(o.es_prueba, 0) = 0` + filtroTopSQL + `
 		GROUP BY p.id, p.nombre, p.categoria
 		ORDER BY SUM(od.cantidad) DESC, SUM(od.subtotal) DESC
 		LIMIT 15`
@@ -651,6 +728,24 @@ func adminLimpiarPruebas(c *gin.Context) {
 		return
 	}
 
+	if _, err := tx.Exec(`
+		DELETE FROM evento_anticipos
+		WHERE COALESCE(es_prueba, 0) = 1
+		   OR orden_id IN (SELECT id FROM ordenes WHERE COALESCE(es_prueba, 0) = 1)`); err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron eliminar los anticipos de prueba"})
+		return
+	}
+
+	if _, err := tx.Exec(`
+		DELETE FROM eventos
+		WHERE COALESCE(es_prueba, 0) = 1
+		   OR orden_id IN (SELECT id FROM ordenes WHERE COALESCE(es_prueba, 0) = 1)`); err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron eliminar los eventos de prueba"})
+		return
+	}
+
 	if _, err := tx.Exec("DELETE FROM orden_detalles WHERE orden_id IN (SELECT id FROM ordenes WHERE COALESCE(es_prueba, 0) = 1)"); err != nil {
 		tx.Rollback()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron eliminar los detalles de prueba"})
@@ -703,6 +798,16 @@ func adminReiniciarHistorial(c *gin.Context) {
 
 	var eliminadas int64
 	if req.IncluirAbiertas {
+		if _, err := tx.Exec("DELETE FROM evento_anticipos"); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron eliminar los anticipos"})
+			return
+		}
+		if _, err := tx.Exec("DELETE FROM eventos"); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron eliminar los eventos"})
+			return
+		}
 		if _, err := tx.Exec("DELETE FROM orden_detalles"); err != nil {
 			tx.Rollback()
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron eliminar los detalles"})
@@ -727,6 +832,22 @@ func adminReiniciarHistorial(c *gin.Context) {
 			return
 		}
 	} else {
+		if _, err := tx.Exec(`
+			DELETE FROM evento_anticipos
+			WHERE orden_id IN (SELECT id FROM ordenes WHERE estado IN ('Pagada', 'Cancelada') OR COALESCE(es_prueba, 0) = 1)`); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron eliminar los anticipos del histórico"})
+			return
+		}
+		if _, err := tx.Exec(`
+			DELETE FROM eventos
+			WHERE estado IN ('Liquidado', 'Cancelado')
+			   OR COALESCE(es_prueba, 0) = 1
+			   OR orden_id IN (SELECT id FROM ordenes WHERE estado IN ('Pagada', 'Cancelada') OR COALESCE(es_prueba, 0) = 1)`); err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron eliminar los eventos del histórico"})
+			return
+		}
 		if _, err := tx.Exec("DELETE FROM orden_detalles WHERE orden_id IN (SELECT id FROM ordenes WHERE estado IN ('Pagada', 'Cancelada') OR COALESCE(es_prueba, 0) = 1)"); err != nil {
 			tx.Rollback()
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudieron eliminar los detalles del histórico"})

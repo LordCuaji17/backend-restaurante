@@ -155,6 +155,17 @@ func main() {
 	router.GET("/api/ordenes/:id", getOrden)
 	router.POST("/api/ordenes/:id/pagar", pagarOrden)
 
+	// Eventos y reservaciones con anticipo
+	router.GET("/api/eventos", getEventos)
+	router.POST("/api/eventos", crearEvento)
+	router.GET("/api/eventos/:id", getEventoDetalle)
+	router.PUT("/api/eventos/:id", actualizarEvento)
+	router.PATCH("/api/eventos/:id/estado", cambiarEstadoEvento)
+	router.POST("/api/eventos/:id/anticipos", registrarAnticipoEvento)
+	router.POST("/api/eventos/:id/liquidar", liquidarEvento)
+	router.POST("/api/eventos/:id/cancelar", cancelarEvento)
+	router.POST("/api/eventos/:id/imprimir", imprimirEvento)
+
 	// Panel de Administrador (histórico y gestión de platillos)
 	router.POST("/api/admin/login", adminLogin)
 	admin := router.Group("/api/admin", requerirAdmin())
@@ -214,6 +225,21 @@ func asegurarEsquema(db *sql.DB) {
 		}
 	}
 
+	var tipoColumnType string
+	err = db.QueryRow(`
+		SELECT COLUMN_TYPE
+		FROM INFORMATION_SCHEMA.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE()
+		  AND TABLE_NAME = 'ordenes'
+		  AND COLUMN_NAME = 'tipo'`).Scan(&tipoColumnType)
+	if err != nil {
+		log.Printf("Aviso: no se pudo verificar el esquema de ordenes.tipo: %v", err)
+	} else if !strings.Contains(strings.ToLower(tipoColumnType), "evento") {
+		if _, err := db.Exec("ALTER TABLE ordenes MODIFY COLUMN tipo ENUM('Comedor','Para Llevar','Evento') DEFAULT 'Comedor'"); err != nil {
+			log.Printf("Aviso: no se pudo actualizar ordenes.tipo con 'Evento': %v", err)
+		}
+	}
+
 	asegurarColumna(db, "ordenes", "es_prueba", "TINYINT(1) NOT NULL DEFAULT 0")
 
 	if _, err := db.Exec(`
@@ -234,7 +260,14 @@ func asegurarEsquema(db *sql.DB) {
 	asegurarColumna(db, "orden_detalles", "notas", "VARCHAR(200) NOT NULL DEFAULT ''")
 	asegurarColumna(db, "ordenes", "pago_efectivo", "DECIMAL(10,2) NOT NULL DEFAULT 0.00")
 	asegurarColumna(db, "ordenes", "pago_tarjeta", "DECIMAL(10,2) NOT NULL DEFAULT 0.00")
+	asegurarColumna(db, "ordenes", "pago_transferencia", "DECIMAL(10,2) NOT NULL DEFAULT 0.00")
+	asegurarColumna(db, "ordenes", "fecha_pago", "DATETIME DEFAULT NULL")
 
+	asegurarColumna(db, "cortes_dia", "total_transferencia", "DECIMAL(10,2) NOT NULL DEFAULT 0.00")
+	asegurarColumna(db, "cortes_dia", "total_anticipos", "DECIMAL(10,2) NOT NULL DEFAULT 0.00")
+	asegurarColumna(db, "cortes_dia", "cantidad_anticipos", "INT NOT NULL DEFAULT 0")
+
+	asegurarEsquemaEventos(db)
 	inicializarPerfilMenu(db)
 }
 
@@ -843,6 +876,11 @@ func cancelarOrden(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al consultar la orden"})
 		return
 	}
+	if strings.EqualFold(tipo, "Evento") {
+		tx.Rollback()
+		c.JSON(http.StatusConflict, gin.H{"error": "Los eventos se cancelan desde el apartado de Eventos"})
+		return
+	}
 	if estado == "Pagada" {
 		tx.Rollback()
 		c.JSON(http.StatusConflict, gin.H{"error": "No se puede cancelar una orden que ya fue pagada"})
@@ -979,10 +1017,14 @@ func pagarOrden(c *gin.Context) {
 
 	var mesaID sql.NullInt64
 	var subtotal float64
-	var estado string
+	var estado, tipo string
 	var esPrueba bool
-	if err := db.QueryRow("SELECT mesa_id, total, estado, COALESCE(es_prueba, 0) FROM ordenes WHERE id = ?", ordenID).Scan(&mesaID, &subtotal, &estado, &esPrueba); err != nil {
+	if err := db.QueryRow("SELECT mesa_id, total, estado, COALESCE(tipo, 'Comedor'), COALESCE(es_prueba, 0) FROM ordenes WHERE id = ?", ordenID).Scan(&mesaID, &subtotal, &estado, &tipo, &esPrueba); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "La orden no existe"})
+		return
+	}
+	if strings.EqualFold(tipo, "Evento") {
+		c.JSON(http.StatusConflict, gin.H{"error": "Los eventos se liquidan desde el apartado de Eventos"})
 		return
 	}
 	if estado == "Pagada" {
@@ -1026,8 +1068,8 @@ func pagarOrden(c *gin.Context) {
 		c.JSON(status, gin.H{"error": msg})
 		return
 	}
-	if _, err = tx.Exec("UPDATE ordenes SET estado = 'Pagada', metodo_pago = ?, comision = ?, propina = ?, total = ?, pago_efectivo = ?, pago_tarjeta = ? WHERE id = ?",
-		cobro.MetodoPago, comision, cobro.Propina, cobro.TotalFinal, cobro.PagoEfectivo, cobro.PagoTarjeta, ordenID); err == nil {
+	if _, err = tx.Exec("UPDATE ordenes SET estado = 'Pagada', fecha_pago = NOW(), metodo_pago = ?, comision = ?, propina = ?, total = ?, pago_efectivo = ?, pago_tarjeta = ?, pago_transferencia = ? WHERE id = ?",
+		cobro.MetodoPago, comision, cobro.Propina, cobro.TotalFinal, cobro.PagoEfectivo, cobro.PagoTarjeta, cobro.PagoTransferencia, ordenID); err == nil {
 		if mesaID.Valid {
 			_, err = tx.Exec("UPDATE mesas SET estado = 'Libre' WHERE id = ?", mesaID.Int64)
 		}

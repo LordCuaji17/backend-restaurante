@@ -45,6 +45,11 @@ El pago en efectivo aplica automáticamente **4% de descuento** sobre el total d
   - `POST /api/ordenes/:id/reabrir`: Reabre cuentas pagadas únicamente en **Efectivo** del turno actual (restaurando el subtotal real para agregar más platillos).
   - `GET /api/turno/actual` y `POST /api/turno/cerrar`: Muestra el turno abierto y realiza el **corte del día** (con impresión térmica en Point Smart).
   - `GET /api/turno/cortes`, `GET /api/turno/cortes/:id` y `POST /api/turno/cortes/:id/imprimir`: Consulta el historial de cortes de días anteriores, su desglose financiero/cuentas y permite reimprimir el ticket térmico de cualquier corte pasado.
+- **Eventos y Reservaciones con Anticipo (`eventos.go`, `EventosActivity.kt`, `EventoDetalleActivity.kt`):**
+  - `GET /api/eventos`, `POST /api/eventos`, `GET /api/eventos/:id`, `PUT /api/eventos/:id`, `PATCH /api/eventos/:id/estado`: Gestión de reservaciones con fecha/hora, platillos apartados, seguimiento durante el evento (`Reservado` / `En curso`) y edición.
+  - `POST /api/eventos/:id/anticipos`: Registra uno o varios anticipos en `Efectivo`, `Tarjeta` (opcional Point Smart) o `Transferencia`, reflejándose en el corte e histórico del día en que ingresan sin bloquear el cierre de días previos.
+  - `POST /api/eventos/:id/liquidar`: Cobra únicamente el saldo pendiente (`Consumo - Anticipos`) en `Efectivo`, `Tarjeta`, `Transferencia`, `Mixto` o `Anticipo`, activando automáticamente el `-4%` en efectivo cuando el Menú Nuevo Editorial esté activo.
+  - `POST /api/eventos/:id/cancelar` y `POST /api/eventos/:id/imprimir`: Cancelación con elección de retener o reembolsar anticipos, impresión térmica y comprobante PDF para WhatsApp.
 
 ## 📍 Ubicaciones locales y contexto completo
 - **Backend Go:** `/home/lordcuaji17/Documents/backend-restaurante`
